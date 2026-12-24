@@ -14,14 +14,19 @@ pub enum FailureKind {
     ConnectionLost,
     /// The server did not accept who we are, or nothing could be offered.
     SignInRefused,
-    /// The server's host key is unknown or has changed.
-    HostKey,
+    /// The server could not prove who it is: an SSH host key that is unknown
+    /// or has changed, or a TLS certificate that is not trusted.
+    ServerIdentity,
     /// The server answered and said no to the request.
     ServerRefused,
+    /// The two sides did not understand each other: a failed handshake, an
+    /// answer that is not the protocol, or a redirect that was not followed.
+    Protocol,
     /// The caller cancelled the call.
     Cancelled,
-    /// A limit on this machine stopped the call.
-    LocalLimit,
+    /// There was no room for the call: a limit on this machine stopped it, or
+    /// the server refused it because of load. It can be tried again later.
+    Busy,
 }
 
 /// A failed call: its kind, a text for people and, where there is one, the

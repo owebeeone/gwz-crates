@@ -5,25 +5,25 @@
 name = "decide what kind of address a Git remote is"
 owner = "gwz-git-url"
 entry = "parse"
-users = ["planned: 3.2"]
+users = ["gwz-core", "gwz-cli"]
 
 [[capability]]
 name = "cancel a call"
 owner = "gwz-connect"
 entry = "Cancel"
-users = ["planned: 3.3", "planned: 3.6"]
+users = ["gwz-process", "planned: 3.3", "planned: 3.6"]
 
 [[capability]]
 name = "bound a call by cancel and deadline"
 owner = "gwz-connect"
 entry = "CallContext"
-users = ["planned: 3.6"]
+users = ["gwz-process", "planned: 3.6"]
 
 [[capability]]
 name = "name why a remote call failed"
 owner = "gwz-connect"
 entry = "FailureKind"
-users = ["planned: 3.4"]
+users = ["gwz-core", "gwz-process"]
 
 [[capability]]
 name = "start, contain and end a child process"
