@@ -197,6 +197,11 @@ fn shared_list() {
             "",
         ),
         ("h.invalid:o/r", "Scp host=h.invalid path=o/r name=r", ""),
+        (
+            "git@h.invalid:o/r@[x]",
+            "Scp host=h.invalid path=o/r@[x] name=r@[x]",
+            "",
+        ),
         ("h.invalid:/o/r", "Scp host=h.invalid path=/o/r name=r", ""),
         ("h.invalid:~u/r", "Scp host=h.invalid path=~u/r name=r", ""),
         ("git@h.invalid:", "Scp host=h.invalid name=h.invalid", ""),
@@ -263,6 +268,12 @@ fn shared_list() {
             "Local path=C:\\r name=r",
         ),
         ("c:r", "Scp host=c path=r name=r", "Local path=c:r name=r"),
+        // On Windows a drive path stays a path when its slash is doubled.
+        (
+            "C://work/r",
+            "Unsupported C",
+            "Local path=C://work/r name=r",
+        ),
         (
             "\\\\server\\share\\r",
             "Local path=\\\\server\\share\\r name=r",

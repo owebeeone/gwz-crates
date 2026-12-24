@@ -16,6 +16,17 @@ pub enum Platform {
     Windows,
 }
 
+impl Platform {
+    /// The system this program was built for.
+    pub fn native() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+}
+
 /// The form an address is written in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -174,9 +185,13 @@ fn read(text: &str, platform: Platform, address: &mut Address) -> Result<(), Pro
         address.kind = Kind::Unsupported(helper.to_owned());
         return Ok(());
     }
+    // Windows opens `C://dir` as a path: the drive is not a scheme there.
+    let drive_path = platform == Platform::Windows
+        && is_drive(text)
+        && matches!(text.as_bytes().get(2), Some(b'/' | b'\\'));
     match text.split_once("://") {
-        Some((scheme, rest)) => read_url(scheme, rest, platform, address),
-        None => read_plain(text, platform, address),
+        Some((scheme, rest)) if !drive_path => read_url(scheme, rest, platform, address),
+        _ => read_plain(text, platform, address),
     }
 }
 
@@ -197,8 +212,10 @@ fn read_plain(text: &str, platform: Platform, address: &mut Address) -> Result<(
         address.written = text.to_owned();
         return Ok(());
     }
-    // A bracketed host may hold colons; the separator follows the bracket.
-    let start = text.find("@[").map_or(0, |at| at + 1);
+    // A bracketed host may hold colons; the separator follows the bracket. An
+    // `@[` after the first colon belongs to the path.
+    let first = text.find(':').unwrap_or(text.len());
+    let start = text[..first].find("@[").map_or(0, |at| at + 1);
     let search = match text[start..].starts_with('[') {
         true => start + text[start..].find(']').ok_or(Problem::BadHost)?,
         false => 0,
