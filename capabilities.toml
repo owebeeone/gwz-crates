@@ -1,0 +1,26 @@
+# One row per capability: the crate that owns it, the public item callers start from, and who uses it.
+# A user written "planned: <step>" is printed by the check as outstanding (step numbers: GwzRestartPlan section 8).
+
+[[capability]]
+name = "decide what kind of address a Git remote is"
+owner = "gwz-git-url"
+entry = "parse"
+users = ["planned: 3.2"]
+
+[[capability]]
+name = "cancel a call"
+owner = "gwz-connect"
+entry = "Cancel"
+users = ["planned: 3.3", "planned: 3.6"]
+
+[[capability]]
+name = "bound a call by cancel and deadline"
+owner = "gwz-connect"
+entry = "CallContext"
+users = ["planned: 3.6"]
+
+[[capability]]
+name = "name why a remote call failed"
+owner = "gwz-connect"
+entry = "FailureKind"
+users = ["planned: 3.4"]

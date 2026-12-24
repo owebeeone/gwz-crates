@@ -1,0 +1,11 @@
+[package]
+name = "gwz-git-url"
+description = "Decides what kind of address a Git remote address is, without any I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

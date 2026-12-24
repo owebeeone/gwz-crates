@@ -1,0 +1,36 @@
+# gwz-crates
+
+Small crates under GWZ's remote access. Each builds and tests alone.
+
+| Crate | Owns | Must not own | Line limit |
+|---|---|---|---:|
+| `gwz-git-url` | Deciding what kind of address a Git remote is | Any I/O; rewriting between SSH and HTTPS | 400 |
+| `gwz-connect` | The seam: call context (cancel, deadline) and failure kinds | Any protocol or credential | 500 |
+
+Dependencies point one way, and nothing here depends on gwz-core:
+
+```
+gwz-git-url  <-  gwz-connect  <-  later crates  <-  gwz-core, gwz-cli, gwz-py
+```
+
+`gwz-connect` may use `gwz-git-url`, not the reverse.
+
+## Checks
+
+Rust 1.95.0 (`rust-toolchain.toml`) and Python 3.11 or later.
+
+```
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+python3 scripts/check.py
+python3 scripts/test_check.py
+```
+
+`scripts/check.py` checks capability ownership (`capabilities.toml`), allowed
+dependencies and size limits (the `CRATES` table in the script), no globals or
+thread-locals, process starts only in `gwz-process`, the `cfg` rule, and copied
+functions. To also look for copies of these crates' functions elsewhere, name
+the paths: `python3 scripts/check.py ../gwz-core`.
+
+`.github/workflows/publish.yml` publishes one crate, by hand.

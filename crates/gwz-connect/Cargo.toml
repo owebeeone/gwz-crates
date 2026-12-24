@@ -1,0 +1,11 @@
+[package]
+name = "gwz-connect"
+description = "The call context and failure kinds shared by everything in GWZ that talks to a remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
