@@ -1,0 +1,41 @@
+[package]
+name = "gwz-process"
+description = "Starts, contains, stops and reaps every child process of GWZ"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cfg-if = "1"
+gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["event", "fs", "process", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["pty", "stdio"] }
+
+# As the workspace, but the platform modules may allow unsafe code, each with its reason.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+# The program the tests start, as gwz, as its child and as that one's child.
+[[example]]
+name = "actor"
+path = "tests/programs/actor.rs"

@@ -24,3 +24,9 @@ name = "name why a remote call failed"
 owner = "gwz-connect"
 entry = "FailureKind"
 users = ["planned: 3.4"]
+
+[[capability]]
+name = "start, contain and end a child process"
+owner = "gwz-process"
+entry = "Program"
+users = ["planned: 3.3", "planned: 3.5"]

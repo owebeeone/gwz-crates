@@ -17,6 +17,7 @@ on:
         options:
           - gwz-git-url
           - gwz-connect
+          - gwz-process
       dry_run:
         description: Dry run (upload nothing)
         required: true
