@@ -90,7 +90,8 @@ pub struct Report {
 ///   waits, with the failure that [`CallContext::check`] gives. A context that
 ///   has already ended fails the call before it does anything.
 /// - A failure keeps the kind it had where it happened, and its text names no
-///   address, no credential and nothing the server sent.
+///   address, no credential and nothing the server sent. What the server said to
+///   people goes to [`Failure::with_server_words`].
 ///
 /// No other call blocks, and neither does dropping an exchange.
 pub trait Connector: Send + Sync {

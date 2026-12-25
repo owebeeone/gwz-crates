@@ -717,6 +717,7 @@ dependencies = [
  "gwz-connect-testkit",
  "gwz-credentials",
  "gwz-git-url",
+ "gwz-pool",
  "russh",
  "tokio",
 ]

@@ -1,24 +1,35 @@
 use std::convert::Infallible;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake};
 use std::thread::{self, Thread};
+use std::time::Duration;
 
 use gwz_connect::{CallContext, Failure, FailureKind};
+use gwz_pool::Place;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::oneshot;
 
-use crate::places::Place;
-
-/// The runtime of one connection, on a thread of its own. Dropping it ends both,
-/// closes every socket that was opened in it and then frees the place.
+/// The runtime of one connection, on a thread of its own. Dropping it ends both and
+/// closes every socket that was opened in it.
 pub(crate) struct Engine {
-    runtime: Handle,
-    _end: oneshot::Sender<Infallible>,
+    pub(crate) runtime: Handle,
+    end: oneshot::Sender<Place>,
+}
+
+/// Tells when an engine has ended.
+pub(crate) struct Over(mpsc::Receiver<Infallible>);
+
+impl Over {
+    /// Waits for the end, which takes a moment after the engine was dropped. No longer
+    /// than a call may take to return, in case the machine is that slow.
+    pub(crate) fn wait(self) {
+        let _ = self.0.recv_timeout(Duration::from_millis(100));
+    }
 }
 
 impl Engine {
-    pub(crate) fn start(place: Place) -> Result<Self, Failure> {
+    pub(crate) fn start() -> Result<(Self, Over), Failure> {
         let failed = |error| {
             let text = "the system has no room for another connection";
             Failure::new(FailureKind::Busy, text).with_source(error)
@@ -26,19 +37,24 @@ impl Engine {
         let runtime = Builder::new_current_thread().enable_all().build();
         let runtime = runtime.map_err(failed)?;
         let (handle, (end, ended)) = (runtime.handle().clone(), oneshot::channel());
+        let (last, over) = mpsc::channel();
         let named = thread::Builder::new().name("gwz-ssh".into());
         let thread = named.spawn(move || {
-            // Until `end` is dropped, for nothing is ever sent.
-            let _ = runtime.block_on(ended);
+            // Until `end` is used or dropped.
+            let place = runtime.block_on(ended);
             // Not a plain drop: that waits for a look-up of a name.
             runtime.shutdown_background();
-            drop(place);
+            drop((place, last));
         });
         thread.map_err(failed)?;
-        Ok(Self {
-            runtime: handle,
-            _end: end,
-        })
+        let runtime = handle;
+        Ok((Self { runtime, end }, Over(over)))
+    }
+
+    /// Ends it, and then gives the place back. Nobody waits for that.
+    pub(crate) fn end(self, place: Place) {
+        // Without the thread the place comes back, and is free too.
+        drop(self.end.send(place));
     }
 
     /// Runs `work` in the runtime for as long as `context` allows.

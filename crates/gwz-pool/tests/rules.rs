@@ -514,6 +514,53 @@ fn l14a_the_members_of_a_dead_host_share_two_retests_and_fail_together() {
     }
 }
 
+/// A refusal while others sign in may be their load. A host that says nothing at all is
+/// not explained by it, so that counts.
+#[test]
+fn l14a_a_retest_without_an_answer_counts_while_others_sign_in() {
+    let mut world = World::new();
+    let git = key("host", "a");
+    let all: Vec<usize> = (0..8).map(|_| world.borrow(&git, 8)).collect();
+    world.all_fail(&all[2..], FailureKind::Busy);
+    world.pass(secs(1));
+    world.fails(all[2], FailureKind::TimedOut);
+    assert_eq!(world.doing(all[2]), Doing::Failed(FailureKind::TimedOut));
+    world.pass(secs(1));
+    assert_eq!(world.opening(), all[..2], "after the first it takes longer");
+    world.pass(secs(1));
+    assert_eq!(world.opening(), [all[0], all[1], all[3]]);
+    world.fails(all[3], FailureKind::TimedOut);
+    for borrower in &all[2..] {
+        assert_eq!(world.doing(*borrower), Doing::Failed(FailureKind::TimedOut));
+    }
+    assert_eq!(world.opening(), all[..2], "they may still get through");
+    world.opens(all[0]);
+}
+
+/// Only who signs in to the same server can be the reason for its refusals.
+#[test]
+fn l14a_a_dead_host_fails_while_another_host_is_connected_to() {
+    let mut world = World::new();
+    let git = key("host", "a");
+    let port = Key {
+        port: 2222,
+        ..git.clone()
+    };
+    let others = [world.borrow(&key("other", "a"), 8), world.borrow(&port, 8)];
+    let all: Vec<usize> = (0..4).map(|_| world.borrow(&git, 8)).collect();
+    world.all_fail(&all, FailureKind::Unreachable);
+    for pause in [1, 2] {
+        assert_eq!(world.waiting(), all);
+        world.pass(secs(pause));
+        world.fails(all[0], FailureKind::Unreachable);
+    }
+    for borrower in &all {
+        let failed = Doing::Failed(FailureKind::Unreachable);
+        assert_eq!(world.doing(*borrower), failed);
+    }
+    assert_eq!(world.opening(), others);
+}
+
 #[test]
 fn l14a_a_cancelled_retest_passes_to_the_next() {
     let mut world = World::new();

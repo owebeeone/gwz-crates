@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::thread;
 
 use gwz_connect::{Choice, Connector, FailureKind, IdentityKind, Service};
 use gwz_git_url::{Platform, parse};
@@ -59,7 +60,16 @@ fn a_server_that_is_not_trusted_learns_nothing_about_the_user() {
 fn a_refusal_is_told_from_a_loss() {
     use FailureKind::{Busy, ConnectionLost, ServerRefused, SignInRefused};
     let far = good("loss");
-    for (at, act, kind) in [
+    let check = |at, act, kind| {
+        let failure = fails(&far.connector(), &address(far.stops(at, act), "/r"));
+        assert_eq!(failure.kind(), kind, "{at:?} {act:?}: {failure}");
+        // A server that has too many connections is tried again, twice.
+        let attempts = if kind == Busy { 3 } else { 1 };
+        let report = failure.report().unwrap();
+        assert_eq!(report.attempts, attempts, "{at:?} {act:?}");
+        assert!(!report.connecting.is_zero(), "the time of a failed try");
+    };
+    let rows = [
         (At::Accept, Act::Lose, Busy),
         (At::Accept, Act::Full, Busy),
         (At::Greeting, Act::Lose, Busy),
@@ -71,12 +81,12 @@ fn a_refusal_is_told_from_a_loss() {
         (At::Channel, Act::Refuse, ServerRefused),
         (At::Exec, Act::Lose, ConnectionLost),
         (At::Exec, Act::Refuse, ServerRefused),
-    ] {
-        let failure = fails(&far.connector(), &address(far.stops(at, act), "/r"));
-        assert_eq!(failure.kind(), kind, "{at:?} {act:?}: {failure}");
-        let report = failure.report().unwrap();
-        assert_eq!(report.attempts, 1, "{at:?} {act:?}");
-    }
+    ];
+    thread::scope(|scope| {
+        for (at, act, kind) in rows {
+            scope.spawn(move || check(at, act, kind));
+        }
+    });
 }
 
 #[test]
@@ -95,8 +105,8 @@ fn an_agent_that_does_not_help_is_said_to_be_the_cause() {
     let far = good("nobody");
     let port = far.stops(At::Never, Act::Hang);
     let connector = Ssh::new(Settings {
-        known_hosts: far.folder.join("known_hosts"),
         agent: Some(stand_in::nowhere(&far.folder.join("none"))),
+        ..far.settings()
     });
     let failure = fails(&connector, &address(port, "/r"));
     assert_eq!(failure.kind(), FailureKind::SignInRefused);
@@ -135,8 +145,8 @@ fn what_it_cannot_do_yet_is_refused_before_a_connection() {
     refuse(&connector, &with_brackets, &any, "password");
     refuse(&connector, &plain, &chosen, "key file");
     let without = Ssh::new(Settings {
-        known_hosts: far.folder.join("known_hosts"),
         agent: None,
+        ..far.settings()
     });
     refuse(&without, &plain, &any, "SSH_AUTH_SOCK");
     let failure = fails(&connector, &address(port, "/a%0Ab"));

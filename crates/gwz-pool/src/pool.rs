@@ -120,24 +120,17 @@ impl<O: Opener> Pool<O> {
     /// An idle connection may have been closed by the server meanwhile. Whoever
     /// notices drops the lease and borrows again.
     ///
-    /// A failure carries a [`Report`] of the time spent waiting and how many
-    /// connections were tried.
+    /// A failure carries a [`Report`] of the time spent waiting, how many
+    /// connections were tried and what the opener reported of each.
     pub fn borrow(
         &self,
         key: &Key,
         limit: NonZeroUsize,
         context: &CallContext,
     ) -> Result<Lease<O>, Failure> {
-        let (mut waiting, mut attempts) = (Duration::ZERO, 0);
-        self.obtain(key, limit, context, &mut waiting, &mut attempts)
-            .map_err(|failure| {
-                let report = failure.report().cloned().unwrap_or_default();
-                failure.with_report(Report {
-                    attempts,
-                    waiting,
-                    ..report
-                })
-            })
+        let mut spent = Report::default();
+        self.obtain(key, limit, context, &mut spent)
+            .map_err(|failure| failure.with_report(spent))
     }
 
     fn obtain(
@@ -145,8 +138,7 @@ impl<O: Opener> Pool<O> {
         key: &Key,
         limit: NonZeroUsize,
         context: &CallContext,
-        waiting: &mut Duration,
-        attempts: &mut u32,
+        spent: &mut Report,
     ) -> Result<Lease<O>, Failure> {
         context.check()?;
         let (shared, key, limit) = (&self.shared, Arc::new(key.clone()), limit.get());
@@ -156,7 +148,7 @@ impl<O: Opener> Pool<O> {
         shared.change(|book, _| book.join(borrower, &key, limit));
         loop {
             let grant = queued.wait(context);
-            *waiting += shared.clock.now().saturating_duration_since(since);
+            spent.waiting += shared.clock.now().saturating_duration_since(since);
             let (place, idle) = match grant? {
                 Grant::Idle(place, connection) => (place, Some(connection)),
                 Grant::Open(place) => (place, None),
@@ -167,15 +159,10 @@ impl<O: Opener> Pool<O> {
                     ));
                 }
             };
-            *attempts += 1;
+            spent.attempts += 1;
             let lease = |connection, reused| {
-                let report = Report {
-                    reused,
-                    attempts: *attempts,
-                    waiting: *waiting,
-                    ..Report::default()
-                };
-                Lease::new(shared, place, connection, report)
+                let spent = spent.clone();
+                Lease::new(shared, place, connection, Report { reused, ..spent })
             };
             if let Some(connection) = idle {
                 return Ok(lease(connection, true));
@@ -193,6 +180,11 @@ impl<O: Opener> Pool<O> {
                 }
                 Err(failure) => failure,
             };
+            if let Some(tried) = failure.report() {
+                spent.connecting += tried.connecting;
+                spent.signing_in += tried.signing_in;
+                spent.identity = tried.identity;
+            }
             context.check()?;
             let again = shared.change(|book, now| {
                 let again = book.refused(place.id, failure.kind(), now);

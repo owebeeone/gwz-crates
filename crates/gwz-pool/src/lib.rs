@@ -64,13 +64,14 @@ pub trait Opener: Send + Sync + 'static {
     /// long as `context` lets it. A limit on connecting starts in here, so it
     /// does not run while the borrower waits for a place.
     ///
-    /// When it fails, nothing of the connection is left. What the pool does
-    /// then depends on the kind of the failure:
+    /// When it fails, nothing of the connection is left. The failure may carry a
+    /// report of the time it took. What the pool does then depends on its kind:
     ///
     /// - `Unreachable` and `Busy`: it tries again. See [`Rules::retest`].
     /// - `TimedOut`: this borrower fails, and the host counts as down. So this is
-    ///   only for a host that did not answer when it was connected to. An agent or
-    ///   a sign-in that takes too long needs another kind.
+    ///   only for a host that did not answer when it was connected to, or accepted
+    ///   and then said nothing. An agent or a sign-in that takes too long needs
+    ///   another kind.
     /// - Any other: this borrower fails.
     fn open(&self, key: &Key, context: &CallContext) -> Result<Self::Connection, Failure>;
 

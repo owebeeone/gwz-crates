@@ -59,7 +59,9 @@ impl KnownHosts {
     /// are listed for it, or else all. A server has several, and one of a kind that
     /// is not listed would look like a changed key.
     pub(crate) fn kinds(&self) -> Vec<Algorithm> {
+        // Not RSA with SHA-1, which no release has taken for a long time.
         let all = Preferred::DEFAULT.key;
+        let all = all.iter().filter(|kind| kind.as_str() != "ssh-rsa");
         let is_listed = |kind: &&Algorithm| {
             let word = match kind {
                 Algorithm::Rsa { .. } => "ssh-rsa",
@@ -67,9 +69,9 @@ impl KnownHosts {
             };
             self.listed.iter().any(|(kind, _)| kind == word)
         };
-        let listed: Vec<_> = all.iter().filter(is_listed).cloned().collect();
+        let listed: Vec<_> = all.clone().filter(is_listed).cloned().collect();
         match listed.is_empty() {
-            true => all.to_vec(),
+            true => all.cloned().collect(),
             false => listed,
         }
     }

@@ -2,24 +2,52 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Failure, FailureKind, Service};
+use gwz_connect::{CallContext, Failure, FailureKind, Report, Service};
 use gwz_credentials::{Agent, AgentError};
+use gwz_pool::{Key, Place};
 use russh::client::{self, AuthResult, DisconnectReason, Msg};
 use russh::keys::PublicKeyOrCertificate;
-use russh::{AlgorithmKind, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Error};
-use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use russh::{
+    AlgorithmKind, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Error,
+    Preferred, cipher, kex,
+};
+use tokio::net::lookup_host;
+use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 use crate::command;
 use crate::engine::Engine;
 use crate::known_hosts::KnownHosts;
+use crate::reach::reach;
+
+/// What 1.0.22 offers too and the library does not by default. The first that the
+/// server has is used, so these come last. Neither has anything with SHA-1. 1.0.22 also
+/// has CBC ciphers; GWZ leaves them out.
+const MORE_EXCHANGES: [kex::Name; 7] = [
+    kex::MLKEM768NISTP256_SHA256,
+    kex::MLKEM1024NISTP384_SHA384,
+    kex::ECDH_SHA2_NISTP256,
+    kex::ECDH_SHA2_NISTP384,
+    kex::ECDH_SHA2_NISTP521,
+    kex::DH_G16_SHA512,
+    kex::DH_G18_SHA512,
+];
+const MORE_CIPHERS: [cipher::Name; 1] = [cipher::AES_128_GCM];
+
+/// After this time without a word from the server it is asked for one, and a connection
+/// is dead after four times that. So a router between does not forget a connection on
+/// which a hook runs, or a pack is made, for long. 1.0.22 has the system do the same.
+const ASK_FOR_LIFE: Duration = Duration::from_secs(60);
 
 /// A connection to a server whose host key was found in order.
 pub(crate) struct Session {
     engine: Engine,
     handle: client::Handle<Server>,
     seen: Arc<Seen>,
+    /// What it took to open.
+    pub(crate) spent: Report,
 }
 
 /// What the library has told about the server.
@@ -27,8 +55,25 @@ pub(crate) struct Session {
 struct Seen {
     /// It says that it runs on Windows.
     windows: AtomicBool,
-    /// It closed the service.
-    closed: Arc<Notify>,
+    /// The last service that it closed.
+    closed: watch::Sender<Option<ChannelId>>,
+}
+
+/// Does `work` with `context`, or for no longer than `limit`: then it fails with `text`.
+fn timely<T>(
+    context: &CallContext,
+    limit: Option<Duration>,
+    text: &str,
+    work: impl FnOnce(&CallContext) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let limited = end.map_or_else(|| context.clone(), |end| context.with_deadline(end));
+    work(&limited).map_err(|failure| match failure.kind() {
+        FailureKind::TimedOut if context.check().is_ok() => {
+            Failure::new(FailureKind::TimedOut, text).with_source(failure)
+        }
+        _ => failure,
+    })
 }
 
 /// Connects and checks the host key. The library calls [`Server::check_server_key`]
@@ -36,29 +81,44 @@ struct Seen {
 pub(crate) fn connect(
     engine: Engine,
     context: &CallContext,
-    host: &str,
-    port: u16,
+    limit: Option<Duration>,
+    to: &Key,
     known: KnownHosts,
 ) -> Result<Session, Failure> {
     let mut config = client::Config::default();
-    config.preferred.key = known.kinds().into();
+    let usual = Preferred::DEFAULT;
+    config.preferred = Preferred {
+        key: known.kinds().into(),
+        kex: [&*usual.kex, &MORE_EXCHANGES].concat().into(),
+        cipher: [&*usual.cipher, &MORE_CIPHERS].concat().into(),
+        ..usual
+    };
+    config.keepalive_interval = Some(ASK_FOR_LIFE);
     let seen = Arc::<Seen>::default();
     let server = Server {
         known,
         seen: Arc::clone(&seen),
     };
-    let handle = engine.run(context, async {
-        let socket = TcpStream::connect((host, port)).await;
-        let socket = socket.map_err(unreachable)?;
-        // Else each small request waits for the answer to the packet before it.
-        socket.set_nodelay(true).map_err(unreachable)?;
-        let handle = client::connect_stream(Arc::new(config), socket, server).await;
-        handle.map_err(End::connect_failure)
-    })??;
+    let silent = "the host did not answer in time";
+    let socket = timely(context, limit, silent, |context| {
+        let connected = engine.run(context, async {
+            let socket = reach(lookup_host((&*to.host, to.port)).await?).await?;
+            // Else each small request waits for the answer to the packet before it.
+            socket.set_nodelay(true)?;
+            Ok(socket)
+        })?;
+        connected.map_err(unreachable)
+    })?;
+    let mute = "the host accepted the connection and then did not answer in time";
+    let handle = timely(context, limit, mute, |context| {
+        let handle = client::connect_stream(Arc::new(config), socket, server);
+        engine.run(context, handle)?.map_err(End::connect_failure)
+    })?;
     Ok(Session {
         engine,
         handle,
         seen,
+        spent: Report::default(),
     })
 }
 
@@ -102,29 +162,46 @@ impl Session {
         })?
     }
 
+    /// Makes room for a service, which shows whether the connection still works.
+    pub(crate) fn channel(
+        &mut self,
+        context: &CallContext,
+        limit: Option<Duration>,
+    ) -> Result<Channel<Msg>, Failure> {
+        let (engine, handle) = (&self.engine, &mut self.handle);
+        let silent = "the server did not answer in time";
+        timely(context, limit, silent, |context| {
+            engine.run(context, async {
+                match handle.channel_open_session().await {
+                    Ok(channel) => Ok(channel),
+                    Err(error @ Error::ChannelOpenFailure(_)) => Err(End::Broke(error).failure()),
+                    Err(_) => Err(cause(handle).await.failure()),
+                }
+            })?
+        })
+    }
+
+    pub(crate) fn on_windows(&self) -> bool {
+        self.seen.windows.load(Ordering::Relaxed)
+    }
+
     /// Starts `service` for the repository at `path`.
     pub(crate) fn start(
         &mut self,
         context: &CallContext,
+        channel: &mut Channel<Msg>,
         service: Service,
         path: &str,
-    ) -> Result<Channel<Msg>, Failure> {
-        let line = command::line(service, path, self.seen.windows.load(Ordering::Relaxed))?;
+    ) -> Result<(), Failure> {
+        let line = command::line(service, path, self.on_windows())?;
         let handle = &mut self.handle;
         self.engine.run(context, async {
-            let mut channel = match handle.channel_open_session().await {
-                Ok(channel) => channel,
-                Err(error @ Error::ChannelOpenFailure(_)) => {
-                    return Err(End::Broke(error).failure());
-                }
-                Err(_) => return Err(cause(handle).await.failure()),
-            };
             if channel.exec(true, line).await.is_err() {
                 return Err(cause(handle).await.failure());
             }
             loop {
                 match channel.wait().await {
-                    Some(ChannelMsg::Success) => return Ok(channel),
+                    Some(ChannelMsg::Success) => return Ok(()),
                     Some(ChannelMsg::Failure | ChannelMsg::Close) => {
                         let text = "the server does not run Git's service for this user";
                         return Err(Failure::new(FailureKind::ServerRefused, text));
@@ -139,9 +216,20 @@ impl Session {
         })?
     }
 
-    /// Told once the server has closed the service.
-    pub(crate) fn closed(&self) -> Arc<Notify> {
-        Arc::clone(&self.seen.closed)
+    /// Tells which service the server has closed last.
+    pub(crate) fn closed(&self) -> watch::Receiver<Option<ChannelId>> {
+        self.seen.closed.subscribe()
+    }
+
+    /// Where work can go on beside the callers, for as long as the connection lasts.
+    pub(crate) fn runtime(&self) -> Handle {
+        self.engine.runtime.clone()
+    }
+
+    /// Closes the connection and then gives the place back. Nobody waits for that.
+    pub(crate) fn close(self, place: Place) {
+        drop(self.handle);
+        self.engine.end(place);
     }
 
     /// Why the connection ended, waiting until it has.
@@ -187,8 +275,8 @@ impl client::Handler for Server {
         Ok(())
     }
 
-    async fn channel_close(&mut self, _: ChannelId, _: &mut client::Session) -> Result<(), End> {
-        self.seen.closed.notify_one();
+    async fn channel_close(&mut self, id: ChannelId, _: &mut client::Session) -> Result<(), End> {
+        self.seen.closed.send_replace(Some(id));
         Ok(())
     }
 
@@ -252,6 +340,10 @@ impl End {
                 ServerIdentity,
                 "the server has no host key of a kind that known_hosts lists for it and GWZ \
                  supports",
+            ),
+            Self::Broke(Error::NoCommonAlgo { .. }) => (
+                Protocol,
+                "the server knows only encryption that is too old for GWZ",
             ),
             Self::Broke(Error::WrongServerSig | Error::UnknownKey) => {
                 (ServerIdentity, "the server did not prove its host key")

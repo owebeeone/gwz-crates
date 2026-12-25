@@ -12,7 +12,7 @@ use tokio::net::TcpSocket;
 use crate::far::stand_in::Mood;
 use crate::far::{Act, At, Far, HOST, address, context, open};
 
-const BEFORE: Duration = Duration::from_millis(100);
+const BEFORE: Duration = Duration::from_millis(300);
 const PROMPT: Duration = Duration::from_millis(200);
 
 /// Opens against a silence, which a cancel and then a deadline must end.
@@ -134,8 +134,8 @@ fn a_dropped_exchange_leaves_nothing() {
 
 cfg_if::cfg_if! {
     if #[cfg(target_os = "linux")] {
-        /// The other tests of this process have connections of their own, so that it waits
-        /// for a moment without any.
+        /// The other tests of this process have connections of their own, and pools that
+        /// keep them, so that it waits for a moment without any.
         fn no_thread_is_left() {
             let started = Instant::now();
             let named = || {
@@ -146,7 +146,7 @@ cfg_if::cfg_if! {
                 names.filter(|name| name.trim() == "gwz-ssh").count()
             };
             while named() > 0 {
-                assert!(started.elapsed() < Duration::from_secs(60), "a thread is left");
+                assert!(started.elapsed() < Duration::from_secs(300), "a thread is left");
                 thread::sleep(Duration::from_millis(1));
             }
         }

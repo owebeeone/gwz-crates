@@ -19,7 +19,7 @@ use russh::keys::PublicKeyBase64;
 use russh::server::{
     Auth, Config, Handle, Handler, Msg, PublicKeyOffer, Session, VerifiedPublicKey, run_stream,
 };
-use russh::{Channel, ChannelId, ChannelMsg, Disconnect};
+use russh::{Channel, ChannelId, ChannelMsg, Disconnect, Preferred, SshId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
@@ -65,9 +65,18 @@ pub enum Act {
 pub struct Conduct {
     pub at: At,
     pub act: Act,
-    host_key: u8,
+    pub host_key: u8,
     /// Instead of asking the script.
-    steps: Option<Vec<Step>>,
+    pub steps: Option<Vec<Step>>,
+    /// Which service of a connection is the first that this is about.
+    pub from: usize,
+    /// All that the server knows, if not everything.
+    pub knows: Option<Preferred>,
+    /// What it calls itself.
+    pub name: &'static str,
+    /// What it says to people before it ends a service, and how that ends.
+    pub words: &'static str,
+    pub status: u32,
 }
 
 impl Conduct {
@@ -77,6 +86,11 @@ impl Conduct {
             act,
             host_key: RIGHT_HOST,
             steps: None,
+            from: 1,
+            knows: None,
+            name: "SSH-2.0-far",
+            words: "",
+            status: 0,
         }
     }
 }
@@ -91,6 +105,9 @@ pub struct Seen {
     pub connections: AtomicUsize,
     /// Connections that are still open.
     pub live: AtomicUsize,
+    /// The most there were at one time.
+    pub most: AtomicUsize,
+    lines: Mutex<Vec<Arc<Line>>>,
     pub users: Mutex<Vec<String>>,
     pub commands: Mutex<Vec<String>>,
 }
@@ -111,9 +128,10 @@ impl Far {
         script: impl Fn(&Address, Service) -> Vec<Step> + Send + Sync + 'static,
     ) -> Self {
         let runtime = Runtime::new().unwrap();
-        let name = format!("gwz-ssh-{}-{name}", std::process::id());
+        // A home whose name no single code page of Windows can write.
+        let name = format!("gwz-ssh-{}-\u{e9}\u{65e5}-{name}", std::process::id());
         let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir_all(folder.join(".ssh")).unwrap();
         let agent = {
             let _inside = runtime.enter();
             stand_in::start(&folder, vec![key(USER)], mood)
@@ -131,14 +149,26 @@ impl Far {
 
     /// Writes the file of host keys.
     pub fn know(&self, lines: &str) {
-        std::fs::write(self.folder.join("known_hosts"), lines).unwrap();
+        std::fs::write(self.folder.join(".ssh/known_hosts"), lines).unwrap();
+    }
+
+    pub fn settings(&self) -> Settings {
+        Settings {
+            home: self.folder.clone(),
+            agent: Some(self.agent.place.clone()),
+            connect_limit: None,
+        }
     }
 
     pub fn connector(&self) -> Ssh {
-        Ssh::new(Settings {
-            known_hosts: self.folder.join("known_hosts"),
-            agent: Some(self.agent.place.clone()),
-        })
+        Ssh::new(self.settings())
+    }
+
+    /// Every server ends every connection.
+    pub fn hang_up(&self) {
+        for line in self.seen.lines.lock().unwrap().drain(..) {
+            line.lose();
+        }
     }
 
     /// Starts a server, and gives its port.
@@ -149,7 +179,8 @@ impl Far {
         self.runtime.spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 seen.connections.fetch_add(1, Ordering::SeqCst);
-                seen.live.fetch_add(1, Ordering::SeqCst);
+                let live = seen.live.fetch_add(1, Ordering::SeqCst) + 1;
+                seen.most.fetch_max(live, Ordering::SeqCst);
                 let (seen, script, conduct) = (Arc::clone(&seen), Arc::clone(&script), conduct());
                 tokio::spawn(async move {
                     attend(socket, conduct, script, Arc::clone(&seen)).await;
@@ -228,6 +259,7 @@ fn stage(script: &Script, scene: &str) -> Conduct {
         act,
         host_key,
         steps: Some(steps),
+        ..Conduct::new(at, act)
     }
 }
 
@@ -294,9 +326,12 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
         socket: socket.try_clone().unwrap(),
         handle: OnceLock::new(),
     });
+    seen.lines.lock().unwrap().push(Arc::clone(&line));
     let mut config = Config::default();
     config.keys = vec![key(conduct.host_key)];
     config.auth_rejection_time = Duration::ZERO;
+    config.server_id = SshId::Standard(conduct.name.into());
+    config.preferred = conduct.knows.take().unwrap_or_default();
     let guest = Guest {
         steps: conduct.steps.take(),
         conduct,
@@ -304,6 +339,7 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
         seen,
         line: Arc::clone(&line),
         channel: None,
+        services: 0,
     };
     let socket = TcpStream::from_std(socket).unwrap();
     if let Ok(session) = run_stream(Arc::new(config), socket, guest).await {
@@ -341,12 +377,14 @@ struct Guest {
     seen: Arc<Seen>,
     line: Arc<Line>,
     channel: Option<Channel<Msg>>,
+    services: usize,
 }
 
 impl Guest {
     /// Returns if the server is to be a good one here, or to refuse.
     async fn reach(&mut self, at: At) -> bool {
-        if self.conduct.at != at {
+        let early = [At::Channel, At::Exec].contains(&at) && self.services < self.conduct.from;
+        if self.conduct.at != at || early {
             return true;
         }
         match self.conduct.act {
@@ -418,6 +456,7 @@ impl Handler for Guest {
         reply: russh::server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.services += 1;
         match self.reach(At::Channel).await {
             true => reply.accept().await,
             false => {
@@ -453,14 +492,21 @@ impl Handler for Guest {
             .unwrap_or_else(|| script(&address(1, path.trim_matches('\'')), service));
         session.channel_success(id)?;
         let channel = self.channel.take().unwrap();
-        tokio::spawn(play(steps, channel, Arc::clone(&self.line)));
+        let (words, status) = (self.conduct.words, self.conduct.status);
+        tokio::spawn(play(steps, channel, Arc::clone(&self.line), words, status));
         Ok(())
     }
 }
 
 /// Does what is left of a script once the service has started.
-async fn play(steps: Vec<Step>, mut channel: Channel<Msg>, line: Arc<Line>) {
-    let (mut request, mut status) = (Vec::new(), 0);
+async fn play(
+    steps: Vec<Step>,
+    mut channel: Channel<Msg>,
+    line: Arc<Line>,
+    words: &str,
+    mut status: u32,
+) {
+    let mut request = Vec::new();
     for step in steps {
         match step {
             Step::Open => {}
@@ -470,6 +516,11 @@ async fn play(steps: Vec<Step>, mut channel: Channel<Msg>, line: Arc<Line>) {
                 while !request.ends_with(b"0000") {
                     match channel.wait().await {
                         Some(ChannelMsg::Data { data }) => request.extend(data),
+                        // Like Git's programs, which then have nothing left to do.
+                        Some(ChannelMsg::Eof) => {
+                            let _ = channel.close().await;
+                            return;
+                        }
                         Some(_) => {}
                         None => return,
                     }
@@ -490,6 +541,9 @@ async fn play(steps: Vec<Step>, mut channel: Channel<Msg>, line: Arc<Line>) {
                 return;
             }
         }
+    }
+    if !words.is_empty() {
+        let _ = channel.extended_data_bytes(1, words.to_owned()).await;
     }
     let _ = channel.exit_status(status).await;
     let _ = channel.eof().await;

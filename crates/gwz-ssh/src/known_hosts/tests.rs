@@ -160,7 +160,7 @@ fn it_asks_for_the_kinds_that_are_listed() {
         let kinds = known.kinds();
         kinds.iter().map(ToString::to_string).collect::<Vec<_>>()
     };
-    let rsa = ["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"];
+    let rsa = ["rsa-sha2-512", "rsa-sha2-256"];
     assert_eq!(ask("h.invalid ssh-rsa A\n"), rsa);
     let both = ask("h.invalid ssh-rsa A\nh.invalid ssh-ed25519 B\n");
     assert_eq!(both, [&["ssh-ed25519"], &rsa[..]].concat());

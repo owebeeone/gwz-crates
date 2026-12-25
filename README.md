@@ -21,9 +21,9 @@ gwz-git-url  <-  gwz-connect  <-  later crates  <-  gwz-core, gwz-cli, gwz-py
 `gwz-pool` uses `gwz-connect`. `gwz-connect` uses `gwz-git-url`, not the reverse. `gwz-connect-testkit` uses
 both and is only ever a dev-dependency. `gwz-process` uses `gwz-connect`, and is
 the only crate with `unsafe` code. `gwz-credentials` uses `gwz-connect` and
-`gwz-process`. `gwz-ssh` uses `gwz-git-url`, `gwz-connect` and `gwz-credentials`, whose
-feature `agent` it turns on. Only that feature and `gwz-ssh` bring in an SSH
-library: without them no program links one.
+`gwz-process`. `gwz-ssh` uses `gwz-git-url`, `gwz-connect`, `gwz-pool` and
+`gwz-credentials`, whose feature `agent` it turns on. Only that feature and
+`gwz-ssh` bring in an SSH library: without them no program links one.
 
 ## Checks
 

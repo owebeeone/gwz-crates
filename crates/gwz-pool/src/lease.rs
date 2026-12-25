@@ -35,8 +35,9 @@ impl<O: Opener> Lease<O> {
         }
     }
 
-    /// Whether the connection served someone before, how many were tried, and
-    /// the time spent waiting. The other fields are for the caller to fill.
+    /// Whether the connection served someone before, how many were tried, the
+    /// time spent waiting, and what the opener reported of those that failed. What
+    /// opening this one took is for the caller to add.
     pub fn report(&self) -> &Report {
         &self.report
     }

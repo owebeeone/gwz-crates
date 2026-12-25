@@ -31,16 +31,21 @@ pub enum FailureKind {
     Busy,
 }
 
+/// The most characters to show of what a server said.
+const MOST_WORDS: usize = 500;
+
 /// A failed call: its kind, a text for people and, where there is one, the
 /// error underneath.
 ///
 /// The text never holds an address, a credential or anything the server sent;
-/// whoever builds a `Failure` keeps to that. `Display` and `Debug` show no
-/// part of the source, which is reached only through [`Error::source`]. A
-/// source must never hold a credential.
+/// whoever builds a `Failure` keeps to that. What the server said about it has a
+/// place of its own, [`with_server_words`](Self::with_server_words). `Display`
+/// and `Debug` show no part of the source, which is reached only through
+/// [`Error::source`]. A source must never hold a credential.
 pub struct Failure {
     kind: FailureKind,
     text: String,
+    words: Option<String>,
     source: Option<Box<dyn Error + Send + Sync + 'static>>,
     report: Option<Box<Report>>,
 }
@@ -51,6 +56,7 @@ impl Failure {
         Self {
             kind,
             text: text.into(),
+            words: None,
             source: None,
             report: None,
         }
@@ -62,6 +68,27 @@ impl Failure {
         source: impl Into<Box<dyn Error + Send + Sync + 'static>>,
     ) -> Self {
         self.source = Some(source.into());
+        self
+    }
+
+    /// The same failure with what the server said to people about it, such as
+    /// "Repository not found". `Display` shows it after the text and as the
+    /// server's: in one line, cut to 500 characters, without any that control a
+    /// terminal or change the order of the others. `Debug` does not show it. It can
+    /// repeat a part of the address, but never give it anything that was not sent.
+    pub fn with_server_words(mut self, words: &[u8]) -> Self {
+        let steers = |c: char| {
+            let hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+            c.is_control() || hidden
+        };
+        let words = String::from_utf8_lossy(words).replace(steers, " ");
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let words = words.join(" ");
+        let end = words.char_indices().nth(MOST_WORDS).map(|(end, _)| end);
+        self.words = match end {
+            Some(end) => Some(format!("{}...", &words[..end])),
+            None => Some(words).filter(|words| !words.is_empty()),
+        };
         self
     }
 
@@ -86,7 +113,11 @@ impl Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(&self.text)?;
+        match &self.words {
+            Some(words) => write!(f, ". The server said: {words}"),
+            None => Ok(()),
+        }
     }
 }
 

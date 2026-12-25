@@ -208,7 +208,12 @@ struct Bench<'a> {
 
 /// The contexts of calls that should succeed. The limit only stops a hang.
 fn enough() -> CallContext {
-    CallContext::new(Cancel::new(), Some(Instant::now() + Duration::from_secs(5)))
+    within(5)
+}
+
+fn within(seconds: u64) -> CallContext {
+    let limit = Duration::from_secs(seconds);
+    CallContext::new(Cancel::new(), Some(Instant::now() + limit))
 }
 
 /// Reads `count` bytes, in small pieces and then in larger ones.
@@ -359,7 +364,9 @@ impl Bench<'_> {
         };
         for (name, kind) in KINDS {
             let scene = format!("fail-{name}");
-            let result = self.whole_list(&scene).map(drop);
+            // It may try a few times, and Windows takes 2 s to find a port closed.
+            let opened = self.open(&within(15), &scene, list_service(false));
+            let result = opened.and_then(|mut it| take(&mut *it, 1).map(drop));
             fails(scene, kind, result);
         }
         for (name, kind) in KINDS.into_iter().filter(|(_, kind)| comes_later(*kind)) {

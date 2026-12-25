@@ -22,7 +22,7 @@ CRATES: dict[str, tuple[int, set[str], set[str]]] = {
     "gwz-connect-testkit": (700, {"gwz-connect", "gwz-git-url"}, set()),
     "gwz-process": (1000, {"gwz-connect"}, {"cfg-if", "libc", "rustix", "windows-sys"}),
     "gwz-credentials": (1500, {"gwz-connect", "gwz-process"}, {"aws-lc-rs", "base64ct", "cfg-if", "pageant", "russh", "tokio"}),
-    "gwz-ssh": (2500, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url"}, {"aws-lc-rs", "base64ct", "cfg-if", "russh", "tokio"}),
+    "gwz-ssh": (2500, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url", "gwz-pool"}, {"aws-lc-rs", "base64ct", "cfg-if", "russh", "tokio"}),
     "gwz-pool": (1000, {"gwz-connect"}, set()),
 }
 FORBIDDEN = "gwz-core"
