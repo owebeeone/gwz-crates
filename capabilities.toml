@@ -29,7 +29,7 @@ users = ["gwz-core", "gwz-process"]
 name = "reach a remote, whatever the protocol"
 owner = "gwz-connect"
 entry = "Connector"
-users = ["planned: 4.2"]
+users = ["gwz-core", "gwz-cli"]
 
 [[capability]]
 name = "test that a connector keeps its contract"
@@ -41,7 +41,7 @@ users = ["planned: 4.7"]
 name = "stand in for a connector in a test"
 owner = "gwz-connect-testkit"
 entry = "Fake"
-users = ["planned: 4.2"]
+users = ["gwz-core", "gwz-cli"]
 
 [[capability]]
 name = "start, contain and end a child process"
