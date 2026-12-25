@@ -62,6 +62,12 @@ entry = "Agent"
 users = ["gwz-ssh"]
 
 [[capability]]
+name = "choose the SSH identities for a sign-in, and sign with them"
+owner = "gwz-credentials"
+entry = "Identities"
+users = ["planned: 4.7"]
+
+[[capability]]
 name = "reach a remote over SSH"
 owner = "gwz-ssh"
 entry = "Ssh"

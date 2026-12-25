@@ -6,13 +6,13 @@ use crate::HelperError;
 
 /// A text that must not be shown or kept. It is overwritten when it is dropped,
 /// it is not `Clone`, and `Debug` shows none of it.
-pub struct Secret(Vec<u8>);
+pub struct Secret(Wiped);
 
 impl Secret {
     /// The text. Copy it no further than needed.
     pub fn expose(&self) -> &str {
         // Checked when it was made.
-        std::str::from_utf8(&self.0).unwrap_or_default()
+        std::str::from_utf8(&self.0.0).unwrap_or_default()
     }
 }
 
@@ -22,7 +22,10 @@ impl fmt::Debug for Secret {
     }
 }
 
-impl Drop for Secret {
+/// Bytes that are overwritten when they are dropped. Growing them leaves a copy.
+pub(crate) struct Wiped(pub(crate) Vec<u8>);
+
+impl Drop for Wiped {
     fn drop(&mut self) {
         wipe(&mut self.0);
     }
@@ -58,7 +61,7 @@ pub(crate) fn answer(output: &[u8]) -> Result<Answer, HelperError> {
         password = rest;
     }
     let secret = |bytes: &[u8]| match std::str::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Ok(Secret(bytes.to_vec())),
+        Ok(text) if !text.contains('\0') => Ok(Secret(Wiped(bytes.to_vec()))),
         _ => Err(HelperError::BadAnswer("it is not text")),
     };
     Ok(Answer {

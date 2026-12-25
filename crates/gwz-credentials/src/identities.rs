@@ -1,0 +1,232 @@
+use std::error::Error;
+use std::fmt;
+
+use gwz_connect::IdentityKind;
+use russh::Signer;
+use russh::keys::agent::AgentIdentity;
+use russh::keys::ssh_key::Signature;
+use russh::keys::ssh_key::private::KeypairData;
+use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, signature};
+
+use crate::{Agent, AgentError, AgentPlace, KeyFile};
+
+/// A public key, or a certificate for one, that a server may be offered. It
+/// holds nothing secret. Its text is the kind and the fingerprint, as `ssh-add -l`
+/// shows them, by which the user can tell which key it was.
+#[derive(Clone)]
+pub struct Identity {
+    offer: AgentIdentity,
+    public: String,
+}
+
+impl Identity {
+    /// What the SSH library offers: a plain key with
+    /// `authenticate_publickey_with`, a certificate with
+    /// `authenticate_certificate_with`.
+    pub fn offer(&self) -> &AgentIdentity {
+        &self.offer
+    }
+
+    /// The whole key or certificate as text. Two are equal only if a server
+    /// cannot tell them apart, so a connection may be kept under it.
+    pub fn public(&self) -> &str {
+        &self.public
+    }
+}
+
+impl PartialEq for Identity {
+    fn eq(&self, other: &Self) -> bool {
+        self.public == other.public
+    }
+}
+
+impl Eq for Identity {}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.public.split(' ').next().unwrap_or_default();
+        let fingerprint = self.offer.public_key().fingerprint(HashAlg::Sha256);
+        write!(f, "{kind} {fingerprint}")
+    }
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Identity({self})")
+    }
+}
+
+/// The kind and the key of a line, without the comment.
+fn without_comment(line: Result<String, russh::keys::ssh_key::Error>) -> String {
+    let line = line.unwrap_or_default();
+    line.split(' ').take(2).collect::<Vec<_>>().join(" ")
+}
+
+impl From<PublicKey> for Identity {
+    fn from(key: PublicKey) -> Self {
+        Self {
+            public: without_comment(key.to_openssh()),
+            offer: key.into(),
+        }
+    }
+}
+
+impl From<Certificate> for Identity {
+    fn from(certificate: Certificate) -> Self {
+        Self {
+            public: without_comment(certificate.to_openssh()),
+            offer: certificate.into(),
+        }
+    }
+}
+
+/// The identities to offer in one sign-in, and what signs with them.
+///
+/// Offer them in their order until the server accepts one. If signing fails, only
+/// a [clear refusal](AgentError::is_refusal) lets the next one be offered. As
+/// with an [`Agent`], a call that is dropped before it ends ends this as well.
+#[derive(Debug)]
+pub struct Identities {
+    offers: Vec<Identity>,
+    signer: Holder,
+}
+
+enum Holder {
+    Agent(Agent),
+    File(Box<PrivateKey>),
+}
+
+impl Identities {
+    /// Without `chosen`, every key of the agent in the agent's order.
+    ///
+    /// With it, that one key and never another. A private key signs by itself,
+    /// and no agent is asked. A public key must be in the agent, which signs.
+    pub async fn find(
+        chosen: Option<KeyFile>,
+        place: &AgentPlace,
+    ) -> Result<Self, IdentitiesError> {
+        let chosen = match chosen {
+            Some(KeyFile {
+                identity,
+                private: Some(key),
+            }) => {
+                return Ok(Self {
+                    offers: vec![identity],
+                    signer: Holder::File(key),
+                });
+            }
+            Some(file) => Some(file.identity),
+            None => None,
+        };
+        let mut agent = Agent::reach(place).await?;
+        let mut offers = agent.identities().await?;
+        if let Some(chosen) = chosen {
+            offers.retain(|offer| *offer == chosen);
+            offers.truncate(1);
+            if offers.is_empty() {
+                return Err(IdentitiesError::NotInAgent);
+            }
+        }
+        if offers.is_empty() {
+            return Err(IdentitiesError::NoKeys);
+        }
+        Ok(Self {
+            offers,
+            signer: Holder::Agent(agent),
+        })
+    }
+
+    /// The identities, in the order in which to offer them: at least one.
+    pub fn offers(&self) -> &[Identity] {
+        &self.offers
+    }
+
+    /// Whether a key file or the agent signs.
+    pub fn kind(&self) -> IdentityKind {
+        match self.signer {
+            Holder::Agent(_) => IdentityKind::Agent,
+            Holder::File(_) => IdentityKind::KeyFile,
+        }
+    }
+}
+
+impl Signer for Identities {
+    type Error = AgentError;
+
+    async fn auth_sign(
+        &mut self,
+        key: &AgentIdentity,
+        hash: Option<HashAlg>,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, AgentError> {
+        match &mut self.signer {
+            Holder::Agent(agent) => agent.auth_sign(key, hash, data).await,
+            Holder::File(key) => sign(key, hash, data).map_err(|_| AgentError::NotSigned),
+        }
+    }
+}
+
+/// `data` with its signature behind it, as the library sends them.
+fn sign(
+    key: &PrivateKey,
+    hash: Option<HashAlg>,
+    mut data: Vec<u8>,
+) -> Result<Vec<u8>, signature::Error> {
+    let signed: Signature = match key.key_data() {
+        KeypairData::Rsa(key) => signature::Signer::try_sign(&(key, hash), &data)?,
+        key => signature::Signer::try_sign(key, &data)?,
+    };
+    let signed = Vec::<u8>::try_from(signed).map_err(|_| signature::Error::new())?;
+    data.extend((signed.len() as u32).to_be_bytes());
+    data.extend(signed);
+    Ok(data)
+}
+
+impl fmt::Debug for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Agent(_) => "Agent",
+            Self::File(_) => "File",
+        })
+    }
+}
+
+/// Why there is nothing to sign in with. The text names no key.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum IdentitiesError {
+    /// The agent could not be asked.
+    Agent(AgentError),
+    /// The agent holds no key.
+    NoKeys,
+    /// The agent does not hold the key that was chosen.
+    NotInAgent,
+}
+
+impl From<AgentError> for IdentitiesError {
+    fn from(error: AgentError) -> Self {
+        Self::Agent(error)
+    }
+}
+
+impl fmt::Display for IdentitiesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent(error) => error.fmt(f),
+            Self::NoKeys => f.write_str("the SSH agent holds no key; add one with ssh-add"),
+            Self::NotInAgent => f.write_str(
+                "the SSH agent does not hold the chosen key; add it with ssh-add. No other key \
+                 was tried",
+            ),
+        }
+    }
+}
+
+impl Error for IdentitiesError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Agent(error) => error.source(),
+            _ => None,
+        }
+    }
+}

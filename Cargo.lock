@@ -675,9 +675,11 @@ name = "gwz-credentials"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "base64ct",
  "cfg-if",
  "gwz-connect",
  "gwz-process",
+ "pageant",
  "russh",
  "tokio",
 ]

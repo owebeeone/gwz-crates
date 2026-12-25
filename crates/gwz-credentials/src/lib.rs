@@ -5,8 +5,9 @@
 //! global settings. The settings of a repository are never read. Nothing is
 //! stored or erased: there is no `approve` and no `reject`.
 //!
-//! With the feature `agent`, `Agent` lists the keys of an SSH agent and signs
-//! with them.
+//! With the feature `agent`, `Identities` are the SSH keys to offer in a sign-in,
+//! and sign for it: those of the SSH agent at an `AgentPlace`, or the one of a
+//! `KeyFile`. The settings of `ssh` are never read.
 
 mod address;
 mod error;
@@ -22,8 +23,12 @@ pub use secret::{Answer, Secret};
 cfg_if::cfg_if! {
     if #[cfg(feature = "agent")] {
         mod agent;
+        mod identities;
+        mod keyfile;
 
-        pub use agent::{Agent, AgentError};
+        pub use agent::{Agent, AgentError, AgentPlace};
+        pub use identities::{Identities, IdentitiesError, Identity};
+        pub use keyfile::{KeyFile, KeyFileError};
     }
 }
 
