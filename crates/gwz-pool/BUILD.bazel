@@ -1,0 +1,14 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-pool: keeps and lends connections to remotes.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+rust_library(
+    name = "gwz_pool",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = ["//gwz-crates/crates/gwz-connect:gwz_connect"],
+    visibility = ["//visibility:public"],
+)

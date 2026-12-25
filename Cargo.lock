@@ -53,6 +53,13 @@ name = "gwz-git-url"
 version = "0.1.0"
 
 [[package]]
+name = "gwz-pool"
+version = "0.1.0"
+dependencies = [
+ "gwz-connect",
+]
+
+[[package]]
 name = "gwz-process"
 version = "0.1.0"
 dependencies = [

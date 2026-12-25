@@ -20,6 +20,7 @@ on:
           - gwz-connect-testkit
           - gwz-process
           - gwz-credentials
+          - gwz-pool
       dry_run:
         description: Dry run (upload nothing)
         required: true

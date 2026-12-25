@@ -54,3 +54,9 @@ name = "get a user name and password from Git's credential helpers"
 owner = "gwz-credentials"
 entry = "fill"
 users = ["gwz-core"]
+
+[[capability]]
+name = "keep and lend connections under a limit"
+owner = "gwz-pool"
+entry = "Pool"
+users = ["planned: 4.7"]

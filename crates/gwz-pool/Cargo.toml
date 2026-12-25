@@ -1,0 +1,14 @@
+[package]
+name = "gwz-pool"
+description = "Keeps and lends connections to remotes: which one to use, wait for, open or retire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+
+[lints]
+workspace = true
