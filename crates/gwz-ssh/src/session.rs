@@ -1,26 +1,29 @@
+mod sign_in;
+
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gwz_connect::{CallContext, Failure, FailureKind, Report, Service};
-use gwz_credentials::{Agent, AgentError};
+use gwz_credentials::Identity;
 use gwz_pool::{Key, Place};
-use russh::client::{self, AuthResult, DisconnectReason, Msg};
+use russh::client::{self, DisconnectReason, Msg};
 use russh::keys::PublicKeyOrCertificate;
 use russh::{
     AlgorithmKind, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Error,
     Preferred, cipher, kex,
 };
-use tokio::net::lookup_host;
+use tokio::net::{TcpStream, lookup_host};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-use crate::command;
-use crate::engine::Engine;
+use crate::engine::{Engine, Stall};
 use crate::known_hosts::KnownHosts;
 use crate::reach::reach;
+use crate::{Limits, command};
+
+pub(crate) use sign_in::Proof;
 
 /// What 1.0.22 offers too and the library does not by default. The first that the
 /// server has is used, so these come last. Neither has anything with SHA-1. 1.0.22 also
@@ -46,6 +49,9 @@ pub(crate) struct Session {
     engine: Engine,
     handle: client::Handle<Server>,
     seen: Arc<Seen>,
+    pub(crate) limits: Limits,
+    /// The key that the server accepted, if it was a key.
+    pub(crate) key: Option<Identity>,
     /// What it took to open.
     pub(crate) spent: Report,
 }
@@ -59,32 +65,16 @@ struct Seen {
     closed: watch::Sender<Option<ChannelId>>,
 }
 
-/// Does `work` with `context`, or for no longer than `limit`: then it fails with `text`.
-fn timely<T>(
-    context: &CallContext,
-    limit: Option<Duration>,
-    text: &str,
-    work: impl FnOnce(&CallContext) -> Result<T, Failure>,
-) -> Result<T, Failure> {
-    let end = limit.and_then(|limit| Instant::now().checked_add(limit));
-    let limited = end.map_or_else(|| context.clone(), |end| context.with_deadline(end));
-    work(&limited).map_err(|failure| match failure.kind() {
-        FailureKind::TimedOut if context.check().is_ok() => {
-            Failure::new(FailureKind::TimedOut, text).with_source(failure)
-        }
-        _ => failure,
-    })
-}
-
 /// Connects and checks the host key. The library calls [`Server::check_server_key`]
-/// within the key exchange, which is over before anything can be sent.
+/// within the key exchange, which is over before anything can be sent. The socket is
+/// there to see the server hang up, for a time when the library does not look.
 pub(crate) fn connect(
     engine: Engine,
     context: &CallContext,
-    limit: Option<Duration>,
+    limits: Limits,
     to: &Key,
     known: KnownHosts,
-) -> Result<Session, Failure> {
+) -> Result<(Session, TcpStream), Failure> {
     let mut config = client::Config::default();
     let usual = Preferred::DEFAULT;
     config.preferred = Preferred {
@@ -99,86 +89,46 @@ pub(crate) fn connect(
         known,
         seen: Arc::clone(&seen),
     };
-    let silent = "the host did not answer in time";
-    let socket = timely(context, limit, silent, |context| {
-        let connected = engine.run(context, async {
-            let socket = reach(lookup_host((&*to.host, to.port)).await?).await?;
-            // Else each small request waits for the answer to the packet before it.
-            socket.set_nodelay(true)?;
-            Ok(socket)
-        })?;
-        connected.map_err(unreachable)
+    let stall = Stall::new(limits.silence, "the host did not answer in time");
+    let connected = engine.run(context, &stall, async {
+        let socket = reach(lookup_host((&*to.host, to.port)).await?).await?;
+        // Else each small request waits for the answer to the packet before it.
+        socket.set_nodelay(true)?;
+        let socket = socket.into_std()?;
+        let same = TcpStream::from_std(socket.try_clone()?)?;
+        Ok((TcpStream::from_std(socket)?, same))
     })?;
+    let (socket, same) = connected.map_err(unreachable)?;
     let mute = "the host accepted the connection and then did not answer in time";
-    let handle = timely(context, limit, mute, |context| {
-        let handle = client::connect_stream(Arc::new(config), socket, server);
-        engine.run(context, handle)?.map_err(End::connect_failure)
-    })?;
-    Ok(Session {
+    let handle = client::connect_stream(Arc::new(config), socket, server);
+    let handle = engine.run(context, &Stall::new(limits.silence, mute), handle)?;
+    let session = Session {
         engine,
-        handle,
+        handle: handle.map_err(End::connect_failure)?,
         seen,
+        limits,
+        key: None,
         spent: Report::default(),
-    })
+    };
+    Ok((session, same))
 }
 
 impl Session {
-    /// Signs in with the first key of the agent at `place`.
-    pub(crate) fn sign_in(
-        &mut self,
-        context: &CallContext,
-        user: &str,
-        place: &Path,
-    ) -> Result<(), Failure> {
-        let handle = &mut self.handle;
-        self.engine.run(context, async {
-            let mut agent = Agent::connect(place).await.map_err(no_signature)?;
-            let keys = agent.keys().await.map_err(no_signature)?;
-            let Some(key) = keys.first().cloned() else {
-                return Err(refusal("the SSH agent holds no key; add one with ssh-add"));
-            };
-            let hash = match key.algorithm().is_rsa() {
-                true => match handle.best_supported_rsa_hash().await {
-                    Ok(hash) => hash.flatten(),
-                    Err(_) => return Err(cause(handle).await.sign_in_failure()),
-                },
-                false => None,
-            };
-            let answer = handle.authenticate_publickey_with(user, key, hash, &mut agent);
-            match answer.await {
-                Ok(AuthResult::Success) => Ok(()),
-                // The library says this also when the connection ended.
-                Ok(AuthResult::Failure {
-                    remaining_methods, ..
-                }) if remaining_methods.is_empty() => Err(cause(handle).await.sign_in_failure()),
-                Ok(AuthResult::Failure { .. }) if keys.len() > 1 => Err(refusal(
-                    "the server refused the first key of the SSH agent, and GWZ does not try the \
-                     others over this connection yet",
-                )),
-                Ok(AuthResult::Failure { .. }) => Err(refused_key()),
-                Err(AgentError::SessionEnded) => Err(cause(handle).await.sign_in_failure()),
-                Err(error) => Err(no_signature(error)),
+    /// Makes room for a service, which shows whether the connection still works.
+    pub(crate) fn channel(&mut self, context: &CallContext) -> Result<Channel<Msg>, Failure> {
+        let (stall, handle) = (self.silence(), &mut self.handle);
+        self.engine.run(context, &stall, async {
+            match handle.channel_open_session().await {
+                Ok(channel) => Ok(channel),
+                Err(error @ Error::ChannelOpenFailure(_)) => Err(End::Broke(error).failure()),
+                Err(_) => Err(cause(handle).await.failure()),
             }
         })?
     }
 
-    /// Makes room for a service, which shows whether the connection still works.
-    pub(crate) fn channel(
-        &mut self,
-        context: &CallContext,
-        limit: Option<Duration>,
-    ) -> Result<Channel<Msg>, Failure> {
-        let (engine, handle) = (&self.engine, &mut self.handle);
-        let silent = "the server did not answer in time";
-        timely(context, limit, silent, |context| {
-            engine.run(context, async {
-                match handle.channel_open_session().await {
-                    Ok(channel) => Ok(channel),
-                    Err(error @ Error::ChannelOpenFailure(_)) => Err(End::Broke(error).failure()),
-                    Err(_) => Err(cause(handle).await.failure()),
-                }
-            })?
-        })
+    /// The time that the server has for whatever it owes.
+    pub(crate) fn silence(&self) -> Stall {
+        Stall::new(self.limits.silence, "the server did not answer in time")
     }
 
     pub(crate) fn on_windows(&self) -> bool {
@@ -194,8 +144,8 @@ impl Session {
         path: &str,
     ) -> Result<(), Failure> {
         let line = command::line(service, path, self.on_windows())?;
-        let handle = &mut self.handle;
-        self.engine.run(context, async {
+        let (stall, handle) = (self.silence(), &mut self.handle);
+        self.engine.run(context, &stall, async {
             if channel.exec(true, line).await.is_err() {
                 return Err(cause(handle).await.failure());
             }
@@ -369,29 +319,15 @@ impl End {
         Failure::new(FailureKind::Busy, text).with_source(failure)
     }
 
-    /// The same during the sign-in. There a server that says goodbye refuses, as
-    /// `sshd` does after the last key it allows. One that just goes is lost.
-    fn sign_in_failure(self) -> Failure {
+    /// Whether it refuses whoever signs in. There a server says goodbye, as `sshd`
+    /// does after the last key it allows. One that just goes is lost.
+    fn refuses(&self) -> bool {
         match self {
-            Self::Goodbye(reason) if !matches!(reason, Disconnect::TooManyConnections) => {
-                refused_key()
-            }
-            Self::Broke(Error::NoAuthMethod) => refused_key(),
-            end => end.failure(),
+            Self::Goodbye(reason) => !matches!(reason, Disconnect::TooManyConnections),
+            Self::Broke(error) => matches!(error, Error::NoAuthMethod),
+            Self::Untrusted(_) => false,
         }
     }
-}
-
-fn refusal(text: &str) -> Failure {
-    Failure::new(FailureKind::SignInRefused, text)
-}
-
-fn refused_key() -> Failure {
-    refusal("the server refused the key of the SSH agent")
-}
-
-fn no_signature(error: AgentError) -> Failure {
-    refusal(&error.to_string()).with_source(error)
 }
 
 fn unreachable(error: io::Error) -> Failure {

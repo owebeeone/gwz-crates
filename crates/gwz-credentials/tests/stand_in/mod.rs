@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use russh::keys::ssh_key::Signature;
@@ -37,6 +38,8 @@ pub enum Mood {
     SignsNonsense,
     /// Lists its keys, and ends the conversation when it is asked to sign.
     LeavesWhenAskedToSign,
+    /// As when a person has to allow it.
+    SignsLate(Duration),
     /// Announces more keys than it sends.
     Babbles,
     /// Ends the conversation when it is asked.
@@ -62,12 +65,22 @@ pub struct Held {
     key: PrivateKey,
     /// It is in a device, whose signatures say so.
     device: bool,
+    /// The agent refuses to sign with it.
+    locked: bool,
 }
 
 /// What the kinds of security keys that `ssh` makes are for.
 const DEVICE: &str = "ssh:";
 
 impl Held {
+    pub fn locked(key: PrivateKey) -> Self {
+        let locked = true;
+        Self {
+            locked,
+            ..key.into()
+        }
+    }
+
     /// The key `number` as if a security key held it.
     pub fn in_device(number: u8) -> (Self, PublicKey) {
         let key = key(number);
@@ -80,6 +93,7 @@ impl Held {
                 listed,
                 key,
                 device,
+                locked: false,
             },
             public,
         )
@@ -87,11 +101,9 @@ impl Held {
 
     pub fn certified(key: PrivateKey, certificate: &Certificate) -> Self {
         let listed = certificate.to_bytes().unwrap();
-        let device = false;
         Self {
             listed,
-            key,
-            device,
+            ..key.into()
         }
     }
 }
@@ -99,11 +111,11 @@ impl Held {
 impl From<PrivateKey> for Held {
     fn from(key: PrivateKey) -> Self {
         let listed = key.public_key().public_key_bytes();
-        let device = false;
         Self {
             listed,
             key,
-            device,
+            device: false,
+            locked: false,
         }
     }
 }
@@ -133,6 +145,10 @@ async fn serve<L: AsyncRead + AsyncWrite + Unpin>(mut line: L, keys: Vec<Held>, 
             (_, LIST) => list(&keys),
             (Mood::SignsNonsense, SIGN) => vec![SIGNATURE, 0, 0, 0, 9, 1],
             (Mood::Signs, SIGN) => sign(&keys, &request[1..]),
+            (Mood::SignsLate(time), SIGN) => {
+                tokio::time::sleep(time).await;
+                sign(&keys, &request[1..])
+            }
             _ => vec![FAILURE],
         };
         let mut framed = Vec::new();
@@ -173,7 +189,8 @@ fn sign(keys: &[Held], request: &[u8]) -> Vec<u8> {
         4 => Some(HashAlg::Sha512),
         _ => None,
     };
-    let Some(held) = keys.iter().find(|held| held.listed == wanted) else {
+    let find = |held: &&Held| held.listed == wanted && !held.locked;
+    let Some(held) = keys.iter().find(find) else {
         return vec![FAILURE];
     };
     let signature = if held.device {

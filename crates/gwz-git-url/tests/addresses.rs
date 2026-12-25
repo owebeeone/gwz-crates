@@ -443,6 +443,7 @@ fn the_user_is_told_and_never_the_password() {
         ("ssh://u:marker@h.invalid/r", Some("u"), true),
         ("ssh://u%3Amarker@h.invalid/r", Some("u"), true),
         ("ssh://u:a@marker@h.invalid/r", Some("u"), true),
+        ("ssh://u:mark%65r@h.invalid/r", Some("u"), true),
         ("ssh://:marker@h.invalid/r", None, true),
         ("ssh://a%20b@[::1]:22/r", Some("a b"), false),
         ("git@h.invalid:r", Some("git"), false),
@@ -461,6 +462,14 @@ fn the_user_is_told_and_never_the_password() {
         let address = parse(text, Platform::Unix);
         assert_eq!(address.user(), user, "{text}");
         assert_eq!(address.has_password(), password, "{text}");
+        let usable = password && address.host().is_some() && !text.starts_with("https");
+        let expected = if text.contains("a@") {
+            "a@marker"
+        } else {
+            "marker"
+        };
+        let expected = usable.then_some(expected);
+        assert_eq!(address.password(), expected, "{text}");
         let shown = format!("{address:?} {} {:?}", address.path(), address.host());
         assert!(!shown.contains("marker"), "{text}: {shown}");
     }

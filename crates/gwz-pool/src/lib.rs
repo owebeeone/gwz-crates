@@ -60,6 +60,10 @@ pub trait Opener: Send + Sync + 'static {
     /// A connection that is ready for an exchange.
     type Connection: Send + 'static;
 
+    /// What a borrower signs in with, if a connection has to be opened for it. The
+    /// pool only hands it on, and keeps it no longer than the borrower waits.
+    type Proof: ?Sized;
+
     /// Connects and signs in. It runs on the borrower's thread and may take as
     /// long as `context` lets it. A limit on connecting starts in here, so it
     /// does not run while the borrower waits for a place.
@@ -68,12 +72,17 @@ pub trait Opener: Send + Sync + 'static {
     /// report of the time it took. What the pool does then depends on its kind:
     ///
     /// - `Unreachable` and `Busy`: it tries again. See [`Rules::retest`].
-    /// - `TimedOut`: this borrower fails, and the host counts as down. So this is
-    ///   only for a host that did not answer when it was connected to, or accepted
-    ///   and then said nothing. An agent or a sign-in that takes too long needs
-    ///   another kind.
+    /// - `TimedOut`: this borrower fails, and the host counts as down, which did not
+    ///   answer when it was connected to, or accepted and then said nothing. Not if the
+    ///   report has time spent signing in. Then the host did answer, and it is an agent,
+    ///   a person or the sign-in that took too long.
     /// - Any other: this borrower fails.
-    fn open(&self, key: &Key, context: &CallContext) -> Result<Self::Connection, Failure>;
+    fn open(
+        &self,
+        key: &Key,
+        proof: &Self::Proof,
+        context: &CallContext,
+    ) -> Result<Self::Connection, Failure>;
 
     /// Begins to close `connection` and returns at once. `place` is its place
     /// under the limit: drop it when the connection is closed, however that

@@ -14,12 +14,13 @@ use gwz_connect::{
 };
 use gwz_connect_testkit::Step;
 use gwz_git_url::{Address, Platform, parse};
-use gwz_ssh::{Settings, Ssh};
-use russh::keys::PublicKeyBase64;
+use gwz_ssh::{AgentPlace, Limits, Settings, Ssh};
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::{PublicKey, PublicKeyBase64};
 use russh::server::{
     Auth, Config, Handle, Handler, Msg, PublicKeyOffer, Session, VerifiedPublicKey, run_stream,
 };
-use russh::{Channel, ChannelId, ChannelMsg, Disconnect, Preferred, SshId};
+use russh::{Channel, ChannelId, ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred, SshId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
@@ -27,7 +28,7 @@ use tokio::runtime::Runtime;
 #[path = "../../../gwz-credentials/tests/stand_in/mod.rs"]
 pub mod stand_in;
 
-use stand_in::{Mood, StandIn, key};
+use stand_in::{Held, Mood, StandIn, key};
 
 pub const HOST: &str = "127.0.0.1";
 /// The numbers of the keys that a server has, that it should have, and that the user has.
@@ -56,6 +57,10 @@ pub enum Act {
     /// Say hello, and then nothing that makes sense.
     Babble,
     Refuse,
+    /// Take the key, and leave while the user's agent is asked to sign: just so, or with
+    /// a goodbye.
+    Desert,
+    DesertPolitely,
     /// Say goodbye, for too many connections or as `sshd` does after too many keys.
     Busy,
     Goodbye,
@@ -77,6 +82,17 @@ pub struct Conduct {
     /// What it says to people before it ends a service, and how that ends.
     pub words: &'static str,
     pub status: u32,
+    /// The numbers of the keys that it takes, if not every key. It wants as many of them
+    /// as `keys` says.
+    pub takes: Option<Vec<u8>>,
+    pub keys: usize,
+    /// The password that it takes. Without one it takes no passwords.
+    pub password: Option<&'static str>,
+    /// Time before each answer in the sign-in.
+    pub slow: Duration,
+    /// Time before it takes what has come of a request, which is as much as its window,
+    /// and between two words of those that it says in a pause.
+    pub drip: Duration,
 }
 
 impl Conduct {
@@ -91,6 +107,11 @@ impl Conduct {
             name: "SSH-2.0-far",
             words: "",
             status: 0,
+            takes: None,
+            keys: 1,
+            password: None,
+            slow: Duration::ZERO,
+            drip: Duration::ZERO,
         }
     }
 }
@@ -109,6 +130,9 @@ pub struct Seen {
     pub most: AtomicUsize,
     lines: Mutex<Vec<Arc<Line>>>,
     pub users: Mutex<Vec<String>>,
+    /// The keys that were offered, in base 64.
+    offers: Mutex<Vec<String>>,
+    pub passwords: Mutex<Vec<String>>,
     pub commands: Mutex<Vec<String>>,
 }
 
@@ -127,6 +151,16 @@ impl Far {
         mood: Mood,
         script: impl Fn(&Address, Service) -> Vec<Step> + Send + Sync + 'static,
     ) -> Self {
+        Self::holding(name, vec![key(USER).into()], mood, script)
+    }
+
+    /// With these keys in the agent.
+    pub fn holding(
+        name: &str,
+        keys: Vec<Held>,
+        mood: Mood,
+        script: impl Fn(&Address, Service) -> Vec<Step> + Send + Sync + 'static,
+    ) -> Self {
         let runtime = Runtime::new().unwrap();
         // A home whose name no single code page of Windows can write.
         let name = format!("gwz-ssh-{}-\u{e9}\u{65e5}-{name}", std::process::id());
@@ -134,7 +168,7 @@ impl Far {
         std::fs::create_dir_all(folder.join(".ssh")).unwrap();
         let agent = {
             let _inside = runtime.enter();
-            stand_in::start(&folder, vec![key(USER)], mood)
+            stand_in::start(&folder, keys, mood)
         };
         let far = Self {
             runtime,
@@ -155,9 +189,30 @@ impl Far {
     pub fn settings(&self) -> Settings {
         Settings {
             home: self.folder.clone(),
-            agent: Some(self.agent.place.clone()),
-            connect_limit: None,
+            agent: AgentPlace::Only(self.agent.place.clone()),
+            limits: Limits {
+                silence: None,
+                ..Limits::default()
+            },
         }
+    }
+
+    /// The numbers of the keys that were offered since the last look.
+    pub fn offers(&self) -> Vec<u8> {
+        let offers = std::mem::take(&mut *self.seen.offers.lock().unwrap());
+        let number = |offer: &String| (0..100).find(|number| public(*number).ends_with(offer));
+        offers.iter().map(|offer| number(offer).unwrap()).collect()
+    }
+
+    /// Writes the key as a file, or its public half if the name says so.
+    pub fn key_file(&self, name: &str, number: u8) -> PathBuf {
+        let (path, key) = (self.folder.join(name), key(number));
+        let text = match name.ends_with(".pub") {
+            true => key.public_key().to_openssh().unwrap(),
+            false => key.to_openssh(LineEnding::LF).unwrap().to_string(),
+        };
+        std::fs::write(&path, text).unwrap();
+        path
     }
 
     pub fn connector(&self) -> Ssh {
@@ -332,6 +387,11 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
     config.auth_rejection_time = Duration::ZERO;
     config.server_id = SshId::Standard(conduct.name.into());
     config.preferred = conduct.knows.take().unwrap_or_default();
+    config.methods = MethodSet::empty();
+    config.methods.push(MethodKind::PublicKey);
+    if conduct.password.is_some() {
+        config.methods.push(MethodKind::Password);
+    }
     let guest = Guest {
         steps: conduct.steps.take(),
         conduct,
@@ -340,6 +400,7 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
         line: Arc::clone(&line),
         channel: None,
         services: 0,
+        proved: Vec::new(),
     };
     let socket = TcpStream::from_std(socket).unwrap();
     if let Ok(session) = run_stream(Arc::new(config), socket, guest).await {
@@ -378,6 +439,8 @@ struct Guest {
     line: Arc<Line>,
     channel: Option<Channel<Msg>>,
     services: usize,
+    /// The keys that it has accepted, where it wants several.
+    proved: Vec<PublicKey>,
 }
 
 impl Guest {
@@ -401,6 +464,18 @@ impl Guest {
                 return false;
             }
             Act::Lose | Act::Full => self.line.lose(),
+            act @ (Act::Desert | Act::DesertPolitely) => {
+                let line = Arc::clone(&self.line);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if act == Act::DesertPolitely {
+                        line.say_goodbye(Disconnect::ByApplication).await;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    line.lose();
+                });
+                return true;
+            }
             act @ (Act::Busy | Act::Goodbye) => {
                 let line = Arc::clone(&self.line);
                 let reason = match act {
@@ -419,6 +494,7 @@ impl Guest {
     async fn sign_in(&mut self, user: &str) -> Result<Auth, russh::Error> {
         self.seen.sign_ins.fetch_add(1, Ordering::SeqCst);
         self.seen.users.lock().unwrap().push(user.to_owned());
+        tokio::time::sleep(self.conduct.slow).await;
         Ok(match self.reach(At::SignIn).await {
             true => Auth::Accept,
             false => Auth::reject(),
@@ -437,17 +513,40 @@ impl Handler for Guest {
     async fn auth_publickey_offered(
         &mut self,
         user: &str,
-        _: PublicKeyOffer<'_>,
+        offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, russh::Error> {
-        self.sign_in(user).await
+        let offered = offer.public_key.public_key_base64();
+        let taken = self.conduct.takes.as_ref();
+        let known = |taken: &Vec<u8>| taken.iter().any(|key| public(*key).ends_with(&offered));
+        let known = taken.is_none_or(known);
+        self.seen.offers.lock().unwrap().push(offered);
+        Ok(match self.sign_in(user).await? {
+            Auth::Accept if known => Auth::Accept,
+            _ => Auth::reject(),
+        })
+    }
+
+    async fn auth_password(&mut self, user: &str, word: &str) -> Result<Auth, russh::Error> {
+        self.seen.passwords.lock().unwrap().push(word.to_owned());
+        Ok(match self.sign_in(user).await? {
+            Auth::Accept if self.conduct.password == Some(word) => Auth::Accept,
+            _ => Auth::reject(),
+        })
     }
 
     async fn auth_publickey(
         &mut self,
         user: &str,
-        _: VerifiedPublicKey<'_>,
+        key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, russh::Error> {
-        self.sign_in(user).await
+        self.proved.push(key.public_key.clone());
+        Ok(match self.sign_in(user).await? {
+            Auth::Accept if self.proved.len() < self.conduct.keys => Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: true,
+            },
+            auth => auth,
+        })
     }
 
     async fn channel_open_session(
@@ -492,8 +591,9 @@ impl Handler for Guest {
             .unwrap_or_else(|| script(&address(1, path.trim_matches('\'')), service));
         session.channel_success(id)?;
         let channel = self.channel.take().unwrap();
-        let (words, status) = (self.conduct.words, self.conduct.status);
-        tokio::spawn(play(steps, channel, Arc::clone(&self.line), words, status));
+        let (words, status, drip) = (self.conduct.words, self.conduct.status, self.conduct.drip);
+        let line = Arc::clone(&self.line);
+        tokio::spawn(play(steps, channel, line, words, status, drip));
         Ok(())
     }
 }
@@ -505,15 +605,23 @@ async fn play(
     line: Arc<Line>,
     words: &str,
     mut status: u32,
+    drip: Duration,
 ) {
     let mut request = Vec::new();
     for step in steps {
         match step {
             Step::Open => {}
-            Step::Pause(time) => tokio::time::sleep(time).await,
+            Step::Pause(time) if drip.is_zero() => tokio::time::sleep(time).await,
+            Step::Pause(time) => {
+                for _ in 0..time.div_duration_f32(drip) as u32 {
+                    tokio::time::sleep(drip).await;
+                    let _ = channel.extended_data_bytes(1, ".").await;
+                }
+            }
             Step::Take => {
                 request.clear();
                 while !request.ends_with(b"0000") {
+                    tokio::time::sleep(drip).await;
                     match channel.wait().await {
                         Some(ChannelMsg::Data { data }) => request.extend(data),
                         // Like Git's programs, which then have nothing left to do.

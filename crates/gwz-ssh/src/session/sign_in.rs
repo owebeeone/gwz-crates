@@ -1,0 +1,317 @@
+//! Signing in: with the password of the address, and then with one key after the other.
+
+use std::time::Duration;
+
+use aws_lc_rs::digest::{Context, SHA256};
+use base64ct::{Base64, Encoding};
+use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind};
+use gwz_credentials::{AgentError, AgentPlace, Identities, KeyFile};
+use russh::client::{self, AuthResult};
+use russh::keys::HashAlg;
+use russh::keys::agent::AgentIdentity;
+use russh::{MethodKind, Signer};
+use tokio::io::Interest;
+use tokio::net::TcpStream;
+use tokio::time::sleep;
+
+use super::{End, Server, Session, cause};
+use crate::Limits;
+use crate::engine::Stall;
+
+const SERVER_LATE: &str =
+    "the server did not answer the sign-in in time; try again, or allow a longer SSH timeout";
+const AGENT_LATE: &str =
+    "the SSH agent did not answer in time; it may be waiting for you to allow the use of a key";
+const HINT: &str = "a public repository on GitHub, GitLab or Bitbucket can be cloned without a key, with \
+                    --url-scheme https";
+
+/// How often to look whether the server has hung up while the agent is asked and
+/// something of the server's is unread.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// What to sign in with.
+pub(crate) struct Proof {
+    /// It comes first, as for 1.0.22.
+    pub(crate) password: Option<String>,
+    /// The only key to offer. Without it, those of the agent.
+    pub(crate) chosen: Option<KeyFile>,
+}
+
+impl Proof {
+    /// What a connection is kept under: the same for the same proof only. A password is
+    /// hidden in it, so that it says nothing without `salt`.
+    pub(crate) fn name(&self, salt: &[u8]) -> String {
+        let key = match &self.chosen {
+            Some(file) => file.identity().public(),
+            None => "agent",
+        };
+        let Some(password) = &self.password else {
+            return key.to_owned();
+        };
+        let mut hidden = Context::new(&SHA256);
+        hidden.update(salt);
+        hidden.update(password.as_bytes());
+        let hidden = Base64::encode_string(hidden.finish().as_ref());
+        format!("password {hidden}, {key}")
+    }
+}
+
+/// What the server and the agent did not take.
+#[derive(Default)]
+struct Tried {
+    password: bool,
+    refused: Vec<String>,
+    unsigned: Vec<String>,
+    /// Accepted, but not as enough.
+    half: Option<String>,
+    /// The key was chosen.
+    only: bool,
+}
+
+impl Tried {
+    /// The refusal, with what else there is to say.
+    fn refusal(self, more: Option<String>) -> Failure {
+        let mut said = Vec::new();
+        if self.password {
+            said.push("the server refused the password in the address".to_owned());
+        }
+        if !self.refused.is_empty() {
+            let keys = self.refused.join(", ");
+            said.push(match self.only {
+                true => format!("the server refused the chosen key {keys}, and no other was tried"),
+                false => format!("the server refused what the SSH agent holds: {keys}"),
+            });
+        }
+        if !self.unsigned.is_empty() {
+            let keys = self.unsigned.join(", ");
+            said.push(format!("nothing was signed with {keys}"));
+        }
+        if let Some(key) = self.half {
+            said.push(format!("the server wants more than the key {key}"));
+        }
+        said.extend(more);
+        if said.is_empty() {
+            said.push("the server ended the sign-in".to_owned());
+        }
+        said.push(HINT.to_owned());
+        Failure::new(FailureKind::SignInRefused, said.join("; "))
+    }
+
+    /// The server has ended the connection.
+    fn ended(self, end: End) -> Failure {
+        match end.refuses() {
+            true => self.refusal(None),
+            false => end.failure(),
+        }
+    }
+}
+
+impl End {
+    /// The server left while the agent was asked.
+    fn deserted(self) -> Failure {
+        let failure = self.failure();
+        match failure.kind() {
+            FailureKind::ConnectionLost => {
+                let text = "the server ended the connection while the SSH agent was asked to sign";
+                Failure::new(FailureKind::ConnectionLost, text).with_source(failure)
+            }
+            _ => failure,
+        }
+    }
+}
+
+/// Signs, while the time is the agent's and not the server's.
+struct Watched<'a> {
+    identities: Identities,
+    socket: TcpStream,
+    stall: &'a Stall,
+    limits: Limits,
+    /// The server hung up meanwhile.
+    deserted: bool,
+    /// How to sign with RSA here, once the server was asked.
+    rsa: Option<Option<HashAlg>>,
+}
+
+impl Signer for Watched<'_> {
+    type Error = AgentError;
+
+    async fn auth_sign(
+        &mut self,
+        key: &AgentIdentity,
+        hash: Option<HashAlg>,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, AgentError> {
+        self.stall.turn(Some(self.limits.agent), AGENT_LATE);
+        let signed = tokio::select! {
+            biased;
+            signed = self.identities.auth_sign(key, hash, data) => signed,
+            () = hung_up(&self.socket) => {
+                self.deserted = true;
+                Err(AgentError::SessionEnded)
+            }
+        };
+        self.stall.turn(self.limits.sign_in(), SERVER_LATE);
+        signed
+    }
+}
+
+/// Waits until the server has ended the connection. The library does not notice while it
+/// waits for a signature.
+async fn hung_up(socket: &TcpStream) {
+    while let Ok(ready) = socket.ready(Interest::READABLE).await {
+        if ready.is_read_closed() {
+            return;
+        }
+        sleep(LOOK).await;
+    }
+}
+
+impl Limits {
+    /// How long the server has for one answer in the sign-in. Its look at who signs in
+    /// can take GitHub 9 s, which is the usual limit for a silence, so this is twice that.
+    fn sign_in(&self) -> Option<Duration> {
+        self.silence.map(|silence| silence.saturating_mul(2))
+    }
+}
+
+impl Session {
+    /// Signs in with `proof`, whose key may be in the agent at `place`. `socket` is
+    /// what [`connect`](super::connect) gave. What was offered last is noted in any case.
+    pub(crate) fn sign_in(
+        &mut self,
+        context: &CallContext,
+        socket: TcpStream,
+        user: &str,
+        proof: &Proof,
+        place: &AgentPlace,
+    ) -> Result<(), Failure> {
+        let (handle, offered) = (&mut self.handle, &mut self.spent.identity);
+        let limits = self.limits;
+        let stall = Stall::new(limits.sign_in(), SERVER_LATE);
+        self.key = self.engine.run(context, &stall, async {
+            let mut tried = Tried {
+                only: proof.chosen.is_some(),
+                ..Tried::default()
+            };
+            if let Some(password) = &proof.password {
+                match with_password(handle, user, password, &stall, offered).await {
+                    Ok(true) => return Ok(None),
+                    Ok(false) => tried.password = offered.is_some(),
+                    Err(end) => {
+                        tried.password = offered.is_some();
+                        return Err(tried.ended(end));
+                    }
+                }
+            }
+            stall.turn(Some(limits.agent), AGENT_LATE);
+            let identities = match Identities::find(proof.chosen.as_ref(), place).await {
+                Ok(identities) => identities,
+                Err(error) => {
+                    return Err(tried.refusal(Some(error.to_string())).with_source(error));
+                }
+            };
+            *offered = Some(identities.kind());
+            let offers = identities.offers().to_vec();
+            let mut signer = Watched {
+                identities,
+                socket,
+                stall: &stall,
+                limits,
+                deserted: false,
+                rsa: None,
+            };
+            for offer in offers {
+                stall.turn(limits.sign_in(), SERVER_LATE);
+                let name = offer.to_string();
+                let answer = with_key(handle, user, offer.offer(), &mut signer).await;
+                match answer {
+                    Ok(AuthResult::Success) => return Ok(Some(offer)),
+                    Ok(AuthResult::Failure {
+                        partial_success: true,
+                        ..
+                    }) => tried.half = Some(name),
+                    // The library says this also when the connection ended.
+                    Ok(AuthResult::Failure {
+                        remaining_methods, ..
+                    }) if remaining_methods.is_empty() => {
+                        tried.refused.push(name);
+                        return Err(tried.ended(cause(handle).await));
+                    }
+                    Ok(AuthResult::Failure { .. }) => tried.refused.push(name),
+                    Err(AgentError::SessionEnded) if signer.deserted => {
+                        let end = cause(handle).await;
+                        if !end.refuses() {
+                            return Err(end.deserted());
+                        }
+                        let text = format!("the server left while {name} was to sign");
+                        return Err(tried.refusal(Some(text)));
+                    }
+                    Err(AgentError::SessionEnded) => {
+                        return Err(tried.ended(cause(handle).await));
+                    }
+                    Err(error) if error.is_refusal() => tried.unsigned.push(name),
+                    // Nobody knows what the agent did.
+                    Err(error) => {
+                        return Err(tried.refusal(Some(error.to_string())).with_source(error));
+                    }
+                }
+            }
+            Err(tried.refusal(None))
+        })??;
+        Ok(())
+    }
+}
+
+/// Offers the password if the server takes any, and says whether that was enough.
+async fn with_password(
+    handle: &mut client::Handle<Server>,
+    user: &str,
+    password: &str,
+    stall: &Stall,
+    offered: &mut Option<IdentityKind>,
+) -> Result<bool, End> {
+    // A server that wants none is not to learn it.
+    let mut answer = handle.authenticate_none(user).await;
+    if let Ok(AuthResult::Failure {
+        remaining_methods, ..
+    }) = &answer
+        && remaining_methods.contains(&MethodKind::Password)
+    {
+        stall.moved();
+        *offered = Some(IdentityKind::Password);
+        answer = handle.authenticate_password(user, password).await;
+    }
+    match answer {
+        Ok(AuthResult::Success) => Ok(true),
+        Ok(AuthResult::Failure {
+            remaining_methods, ..
+        }) if !remaining_methods.is_empty() => Ok(false),
+        _ => Err(cause(handle).await),
+    }
+}
+
+async fn with_key(
+    handle: &mut client::Handle<Server>,
+    user: &str,
+    offer: &AgentIdentity,
+    signer: &mut Watched<'_>,
+) -> Result<AuthResult, AgentError> {
+    let mut hash = None;
+    if offer.public_key().algorithm().is_rsa() {
+        if signer.rsa.is_none() {
+            let best = handle.best_supported_rsa_hash().await;
+            signer.rsa = Some(best.map_err(|_| AgentError::SessionEnded)?.flatten());
+        }
+        hash = signer.rsa.flatten();
+    }
+    match offer.clone() {
+        AgentIdentity::PublicKey { key, .. } => {
+            let answer = handle.authenticate_publickey_with(user, key, hash, signer);
+            answer.await
+        }
+        AgentIdentity::Certificate { certificate, .. } => {
+            let answer = handle.authenticate_certificate_with(user, certificate, hash, signer);
+            answer.await
+        }
+    }
+}

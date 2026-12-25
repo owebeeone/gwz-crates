@@ -7,3 +7,6 @@ mod far;
 mod offers;
 mod reuse;
 mod shells;
+mod sign_in;
+mod silence;
+mod stops;

@@ -42,13 +42,16 @@ struct Counter {
 
 impl Opener for Counter {
     type Connection = (usize, Key);
+    type Proof = ();
 
-    fn open(&self, key: &Key, _: &CallContext) -> Result<(usize, Key), Failure> {
+    fn open(&self, key: &Key, (): &(), _: &CallContext) -> Result<(usize, Key), Failure> {
         let trouble = self.trouble.lock().expect("no panic while locked").take();
         match trouble {
             Some(Some(kind)) => {
+                let slow = kind == FailureKind::TimedOut;
                 let report = Report {
                     connecting: SOON,
+                    signing_in: if slow { SOON } else { Duration::ZERO },
                     ..Report::default()
                 };
                 return Err(Failure::new(kind, "no").with_report(report));
@@ -85,10 +88,14 @@ fn pool_with(rules: Rules) -> (Counter, Arc<Pool<Counter>>) {
 #[test]
 fn a_wait_ends_with_the_deadline_or_the_cancel() {
     let (counter, pool) = pool();
-    let lease = pool.borrow(&key("a"), ONE, &unbounded()).expect("free");
+    let lease = pool
+        .borrow(&key("a"), &(), ONE, &unbounded())
+        .expect("free");
     let began = Instant::now();
     let context = unbounded().with_deadline(began + SOON);
-    let failure = pool.borrow(&key("a"), ONE, &context).expect_err("held");
+    let failure = pool
+        .borrow(&key("a"), &(), ONE, &context)
+        .expect_err("held");
     assert_eq!(failure.kind(), FailureKind::TimedOut);
     assert!(began.elapsed() < SOON * 2);
     let report = failure.report().expect("a report");
@@ -101,7 +108,9 @@ fn a_wait_ends_with_the_deadline_or_the_cancel() {
         cancel.cancel();
         Instant::now()
     });
-    let failure = pool.borrow(&key("a"), ONE, &context).expect_err("held");
+    let failure = pool
+        .borrow(&key("a"), &(), ONE, &context)
+        .expect_err("held");
     assert_eq!(failure.kind(), FailureKind::Cancelled);
     assert!(canceller.join().expect("canceller").elapsed() < SOON);
     lease.clean();
@@ -114,14 +123,16 @@ fn l13_a_return_and_a_cancel_at_the_same_moment_lose_nothing() {
     let (counter, pool) = pool();
     let (mut got, mut cancelled) = (0, 0);
     for round in 0..4000 {
-        let lease = pool.borrow(&key("a"), ONE, &unbounded()).expect("free");
+        let lease = pool
+            .borrow(&key("a"), &(), ONE, &unbounded())
+            .expect("free");
         let cancel = Cancel::new();
         let context = CallContext::new(cancel.clone(), None);
         let start = Arc::new(Barrier::new(3));
         let (pool2, start2, start3) = (Arc::clone(&pool), Arc::clone(&start), Arc::clone(&start));
         let waiter = thread::spawn(move || {
             start2.wait();
-            match pool2.borrow(&key("a"), ONE, &context) {
+            match pool2.borrow(&key("a"), &(), ONE, &context) {
                 Ok(lease) => {
                     lease.clean();
                     true
@@ -162,7 +173,7 @@ fn many_threads_never_exceed_the_limit_and_are_all_served() {
             thread::spawn(move || {
                 for round in 0..400 {
                     let key = key(["a", "b", "c"][(worker + round) % 3]);
-                    let lease = pool.borrow(&key, limit, &unbounded()).expect("served");
+                    let lease = pool.borrow(&key, &(), limit, &unbounded()).expect("served");
                     assert_eq!(lease.1, key);
                     thread::yield_now();
                     match round % 5 {
@@ -192,18 +203,34 @@ fn an_open_that_fails_or_panics_gives_its_place_back() {
     let next = |trouble| *counter.trouble.lock().expect("no panic") = Some(trouble);
     next(None);
     let panicked = catch_unwind(AssertUnwindSafe(|| {
-        pool.borrow(&key("a"), ONE, &unbounded()).map(drop)
+        pool.borrow(&key("a"), &(), ONE, &unbounded()).map(drop)
     }));
     assert!(panicked.is_err());
     next(Some(FailureKind::ServerIdentity));
     let failure = pool
-        .borrow(&key("a"), ONE, &unbounded())
+        .borrow(&key("a"), &(), ONE, &unbounded())
         .expect_err("refused");
     assert_eq!(failure.kind(), FailureKind::ServerIdentity);
     let report = failure.report().expect("a report");
     assert_eq!((report.attempts, report.connecting), (1, SOON));
-    let lease = pool.borrow(&key("a"), ONE, &unbounded()).expect("free");
+    let lease = pool
+        .borrow(&key("a"), &(), ONE, &unbounded())
+        .expect("free");
     assert!(!lease.report().reused);
+}
+
+/// The host did answer, so the next one need not wait before it tries.
+#[test]
+fn a_sign_in_that_takes_too_long_says_nothing_about_the_host() {
+    let (counter, pool) = pool();
+    for _ in 0..4 {
+        *counter.trouble.lock().expect("no panic") = Some(Some(FailureKind::TimedOut));
+        let context = unbounded().with_deadline(Instant::now() + SOON);
+        let failure = pool.borrow(&key("a"), &(), ONE, &context);
+        assert_eq!(failure.expect_err("too late").to_string(), "no");
+    }
+    let context = unbounded().with_deadline(Instant::now() + SOON);
+    pool.borrow(&key("a"), &(), ONE, &context).expect("up");
 }
 
 /// It must not, but if it does, then no place is lost for good.
@@ -217,7 +244,7 @@ fn a_close_that_panics_gives_every_place_back() {
     let four = NonZeroUsize::new(4).expect("four");
     let borrow = || {
         let context = unbounded().with_deadline(Instant::now() + SOON * 5);
-        pool.borrow(&key("a"), four, &context)
+        pool.borrow(&key("a"), &(), four, &context)
     };
     let slips = |act: &dyn Fn()| {
         thread::sleep(idle);
@@ -250,7 +277,7 @@ fn a_time_without_an_end_is_a_long_one() {
     let two = NonZeroUsize::new(2).expect("two");
     let context = || unbounded().with_deadline(Instant::now() + SOON);
     let next = |kind| *counter.trouble.lock().expect("no panic") = Some(Some(kind));
-    let borrow = |key: &Key| pool.borrow(key, two, &context());
+    let borrow = |key: &Key| pool.borrow(key, &(), two, &context());
     let lease = borrow(&key("a")).expect("free");
     lease.finishing();
     assert_eq!(
@@ -274,7 +301,9 @@ fn a_time_without_an_end_is_a_long_one() {
 #[test]
 fn nothing_is_left_when_the_pool_is_gone() {
     let (counter, pool) = pool();
-    let lease = pool.borrow(&key("a"), ONE, &unbounded()).expect("free");
+    let lease = pool
+        .borrow(&key("a"), &(), ONE, &unbounded())
+        .expect("free");
     drop(pool);
     lease.clean();
     assert_eq!(counter.open.load(Ordering::SeqCst), 0);

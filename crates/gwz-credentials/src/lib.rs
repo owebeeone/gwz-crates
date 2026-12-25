@@ -27,7 +27,7 @@ cfg_if::cfg_if! {
         mod identities;
         mod keyfile;
 
-        pub use agent::{Agent, AgentError, AgentPlace};
+        pub use agent::{AgentError, AgentPlace};
         pub use identities::{Identities, IdentitiesError, Identity};
         pub use keyfile::{KeyFile, KeyFileError};
     }

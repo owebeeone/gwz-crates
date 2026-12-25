@@ -4,11 +4,21 @@ use std::time::{Duration, Instant};
 
 use gwz_connect::{CallContext, Cancel, Choice, Connector, FailureKind, Service};
 use gwz_connect_testkit::Step;
-use gwz_ssh::{Settings, Ssh};
+use gwz_ssh::{Limits, Settings, Ssh};
 use russh::{Preferred, cipher, kex, mac};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::runtime::Runtime;
+use tokio::time::timeout;
 
 use crate::far::stand_in::Mood;
 use crate::far::{Act, At, Conduct, Far, address, context, fails, open};
+
+fn silent_for(time: Duration) -> Limits {
+    Limits {
+        silence: Some(time),
+        ..Limits::default()
+    }
+}
 
 fn good(name: &str) -> Far {
     Far::new(name, Mood::Signs, |_, _| Vec::new())
@@ -74,13 +84,49 @@ fn a_server_that_knows_only_one_way_is_understood() {
     }
 }
 
+/// The system does not answer for a program that leaves too many connections waiting.
+#[test]
+fn a_host_that_does_not_take_the_connection_is_given_up_after_the_limit() {
+    const LIMIT: Duration = Duration::from_millis(300);
+    let mut waiting = Vec::new();
+    let runtime = Runtime::new().unwrap();
+    let filled = runtime.block_on(async {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let full = socket.listen(1).unwrap();
+        let place = full.local_addr().unwrap();
+        loop {
+            match timeout(LIMIT, TcpStream::connect(place)).await {
+                Ok(Ok(stream)) if waiting.len() < 500 => waiting.push(stream),
+                Err(_) => return Ok((full, place)),
+                taken => return Err(taken),
+            }
+        }
+    });
+    let (_full, place) = match filled {
+        Ok(filled) => filled,
+        Err(taken) => return println!("not run: this system does not stay silent: {taken:?}"),
+    };
+    let far = good("backlog");
+    let connector = Ssh::new(Settings {
+        limits: silent_for(LIMIT),
+        ..far.settings()
+    });
+    let started = Instant::now();
+    let failure = fails(&connector, &address(place.port(), "/r"));
+    let spent = started.elapsed();
+    assert_eq!(failure.kind(), FailureKind::TimedOut, "{failure}");
+    assert!(failure.to_string().contains("the host did not answer"));
+    assert!(spent >= LIMIT && spent < LIMIT * 4, "{spent:?}");
+}
+
 /// With no deadline in the call. The limit is also kept by a host that accepts.
 #[test]
 fn a_host_that_does_not_answer_is_given_up_after_the_limit() {
     const LIMIT: Duration = Duration::from_millis(300);
     let far = good("limit-of-time");
     let connector = Ssh::new(Settings {
-        connect_limit: Some(LIMIT),
+        limits: silent_for(LIMIT),
         ..far.settings()
     });
     for at in [At::Accept, At::Greeting] {
@@ -118,7 +164,7 @@ fn waiting_for_a_place_is_not_connecting() {
     let port = far.stops(At::Never, Act::Hang);
     let limit = Duration::from_millis(500);
     let connector = Ssh::new(Settings {
-        connect_limit: Some(limit),
+        limits: silent_for(limit),
         ..far.settings()
     });
     let held = open(&connector, &context(), &address(port, "/r")).unwrap();
@@ -143,7 +189,7 @@ fn a_refusal_shows_the_servers_words() {
             Some("The server said: ERROR: Repository not found. fatal: [31mno"),
         ),
         ("not for you\n", 0, Some("The server said: not for you")),
-        ("", 1, Some("may not exist, or not be open to this user")),
+        ("", 1, Some("may not exist, or not be open to the key")),
         ("", 0, None),
     ] {
         let port = far.serve(move || Conduct {
@@ -167,7 +213,7 @@ fn a_refusal_shows_the_servers_words() {
             };
             let failure = read.unwrap_err();
             assert_eq!(failure.kind(), FailureKind::ServerRefused);
-            assert!(failure.to_string().ends_with(shown), "{failure}");
+            assert!(failure.to_string().contains(shown), "{failure}");
             let hidden = format!("{failure:?} {:?}", exchange.report());
             assert!(!hidden.contains("found"), "{hidden}");
         }

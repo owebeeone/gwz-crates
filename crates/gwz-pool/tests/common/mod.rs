@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Cancel, Failure, FailureKind};
+use gwz_connect::{CallContext, Cancel, Failure, FailureKind, Report};
 use gwz_pool::{Clock, Key, Lease, Opener, Place, Pool, Rules};
 
 pub fn secs(seconds: u64) -> Duration {
@@ -150,8 +150,9 @@ pub struct Fake(Arc<Hub>);
 
 impl Opener for Fake {
     type Connection = Wire;
+    type Proof = ();
 
-    fn open(&self, key: &Key, context: &CallContext) -> Result<Wire, Failure> {
+    fn open(&self, key: &Key, (): &(), context: &CallContext) -> Result<Wire, Failure> {
         let borrower = me();
         {
             let mut state = self.0.lock();
@@ -190,7 +191,10 @@ impl Opener for Fake {
                 number,
                 key: key.clone(),
             }),
-            Some(Err(kind)) => Err(Failure::new(kind, "the test says so")),
+            // It took no time to sign in.
+            Some(Err(kind)) => {
+                Err(Failure::new(kind, "the test says so").with_report(Report::default()))
+            }
             None => unreachable!("waited for an outcome"),
         }
     }
@@ -281,7 +285,7 @@ impl World {
             .name(borrower.to_string())
             .stack_size(128 * 1024)
             .spawn(move || {
-                let got = pool.borrow(&key, most(limit), &CallContext::new(cancel, None));
+                let got = pool.borrow(&key, &(), most(limit), &CallContext::new(cancel, None));
                 drop(pool);
                 let mut state = hub.lock();
                 match got {

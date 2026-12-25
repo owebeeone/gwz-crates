@@ -1,26 +1,40 @@
 use std::io::{Cursor, Read};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use gwz_connect::{CallContext, Exchange, Failure, FailureKind, Report, Service};
 use gwz_pool::Lease;
 use russh::client::Msg;
-use russh::{Channel, ChannelMsg};
+use russh::{Channel, ChannelMsg, Error};
+use tokio::time::{sleep, timeout};
 
 use crate::dial::Dial;
-use crate::engine::within;
+use crate::engine::{Stall, within};
 
 /// How long the server has to close a service whose exchange is finished. The pool does
 /// not let anybody wait for the connection longer than this either.
 const TO_CLOSE: Duration = Duration::from_secs(2);
 /// The most to keep of what the server says beside its answer.
 const WORDS: usize = 4096;
+/// How much of a request to send at a time. Each part that goes shows that the server
+/// takes it, however long all of it needs.
+const PART: usize = 32 * 1024;
 
 /// One service of Git, on a connection that serves nothing else meanwhile.
 pub(crate) struct Conversation {
-    /// Gone once the exchange is over, and the connection with it.
-    line: Option<Line>,
+    kept: Arc<Mutex<Kept>>,
     pushes: bool,
     report: Report,
+}
+
+/// What is between two calls. A call holds the lock.
+struct Kept {
+    /// Gone once the exchange is over, and the connection with it.
+    line: Option<Line>,
+    /// When the last call ended.
+    since: Instant,
+    /// The next call took too long to come.
+    late: bool,
 }
 
 struct Line {
@@ -52,14 +66,21 @@ impl Conversation {
         service: Service,
         report: Report,
     ) -> Self {
+        let (runtime, limit) = (session.runtime(), session.limits.work);
         let line = Line {
             session,
             channel,
             rest: Box::new(std::io::empty()),
             end: End::default(),
         };
-        Self {
+        let kept = Arc::new(Mutex::new(Kept {
             line: Some(line),
+            since: Instant::now(),
+            late: false,
+        }));
+        runtime.spawn(watch(Arc::downgrade(&kept), limit));
+        Self {
+            kept,
             pushes: matches!(service, Service::ReceivePackList | Service::ReceivePack),
             report,
         }
@@ -71,25 +92,56 @@ impl Conversation {
         context: &CallContext,
         act: impl FnOnce(&mut Line) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let mut line = self.line.take().ok_or_else(|| {
-            let text = "the exchange with the server is over";
-            Failure::new(FailureKind::Protocol, text)
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut line = kept.line.take().ok_or_else(|| match kept.late {
+            true => {
+                let text = "the connection was closed, since GWZ had nothing for the server for \
+                            too long";
+                Failure::new(FailureKind::TimedOut, text)
+            }
+            false => {
+                let text = "the exchange with the server is over";
+                Failure::new(FailureKind::Protocol, text)
+            }
         })?;
         crate::timed(&mut self.report.transferring, || {
             context.check()?;
             let result = act(&mut line)?;
-            self.line = Some(line);
+            (kept.line, kept.since) = (Some(line), Instant::now());
             Ok(result)
         })
     }
 }
 
+/// Lets go of the connection when no call has come for as long as `limit`, for then
+/// something is wrong with whoever makes the request.
+async fn watch(kept: Weak<Mutex<Kept>>, limit: Duration) {
+    let mut left = limit;
+    while !left.is_zero() {
+        sleep(left).await;
+        let Some(kept) = kept.upgrade() else {
+            return;
+        };
+        left = limit;
+        // Else a call is at work.
+        if let Ok(mut kept) = kept.try_lock() {
+            left = limit.saturating_sub(kept.since.elapsed());
+            if left.is_zero() {
+                kept.late = kept.line.take().is_some();
+            }
+        }
+    }
+}
+
 impl Line {
     /// Waits for more output. `false` means that the service ended well.
-    async fn more(&mut self) -> Result<bool, Failure> {
+    async fn more(&mut self, stall: &Stall) -> Result<bool, Failure> {
         let end = &mut self.end;
         while !(end.closed || end.output && end.status.is_some()) {
-            match self.channel.wait().await {
+            let news = self.channel.wait().await;
+            // Also that it has room for more of the request.
+            stall.moved();
+            match news {
                 Some(ChannelMsg::Data { data }) => {
                     end.answered = true;
                     self.rest = Box::new(Cursor::new(data));
@@ -109,31 +161,45 @@ impl Line {
         }
         // Words and no answer are a refusal, as for 1.0.22, whatever the status.
         let fine = end.answered || end.words.is_empty();
-        let (kind, text) = match end.status {
+        let failure = match end.status {
             Some(0) if fine => return Ok(false),
             // Some servers give no status.
             None if fine && end.output => return Ok(false),
-            None if fine => (
-                FailureKind::ConnectionLost,
-                "the server closed the service before its end",
-            ),
-            _ => (
-                FailureKind::ServerRefused,
-                "Git on the server refused the request: the repository may not exist, or not be \
-                 open to this user",
-            ),
+            None if fine => {
+                let text = "the server closed the service before its end";
+                Failure::new(FailureKind::ConnectionLost, text)
+            }
+            _ => {
+                // Often it is open to another key, which came later in the agent.
+                let who = match &self.session.key {
+                    Some(key) => format!("the key {key}"),
+                    None => "this user".to_owned(),
+                };
+                let text = format!(
+                    "Git on the server refused the request: the repository may not exist, or not \
+                     be open to {who}"
+                );
+                Failure::new(FailureKind::ServerRefused, text)
+            }
         };
-        Err(Failure::new(kind, text).with_server_words(&end.words))
+        Err(failure.with_server_words(&end.words))
     }
 
     /// Sends all of `data` as fast as the server takes it. The library does not
     /// notice on its own that nobody will take any more.
-    async fn send(&mut self, data: &[u8]) -> Result<(), Failure> {
+    async fn send(&mut self, stall: &Stall, data: &[u8]) -> Result<(), Failure> {
         let mut closed = self.session.closed();
         let id = self.channel.id();
+        let sent = async {
+            for part in data.chunks(PART) {
+                stall.moved();
+                self.channel.data_bytes(part.to_vec()).await?;
+            }
+            Ok::<_, Error>(())
+        };
         let gone = tokio::select! {
             biased;
-            sent = self.channel.data_bytes(data.to_vec()) => match sent {
+            sent = sent => match sent {
                 Ok(()) => return Ok(()),
                 Err(_) => true,
             },
@@ -143,15 +209,15 @@ impl Line {
         if gone {
             return Err(self.session.ended().await);
         }
-        self.wait_for_end().await?;
+        self.wait_for_end(stall).await?;
         let text = "the server closed the service before it had the whole request";
         Err(Failure::new(FailureKind::ConnectionLost, text))
     }
 
     /// Says that no request follows, and reads what is left.
-    async fn wait_for_end(&mut self) -> Result<(), Failure> {
+    async fn wait_for_end(&mut self, stall: &Stall) -> Result<(), Failure> {
         self.say_end().await;
-        while self.more().await? {}
+        while self.more(stall).await? {}
         Ok(())
     }
 
@@ -192,7 +258,7 @@ impl Line {
         self.session.finishing();
         let runtime = self.session.runtime();
         runtime.spawn(async move {
-            let closed = tokio::time::timeout(TO_CLOSE, self.close()).await;
+            let closed = timeout(TO_CLOSE, self.close()).await;
             if closed.is_ok_and(|closed| closed) {
                 self.session.clean();
             }
@@ -203,10 +269,11 @@ impl Line {
 impl Exchange for Conversation {
     fn read(&mut self, context: &CallContext, buffer: &mut [u8]) -> Result<usize, Failure> {
         self.on_line(context, |line| {
+            let stall = line.session.silence();
             loop {
                 // From memory, which does not fail.
                 let read = line.rest.read(buffer).unwrap_or_default();
-                if read > 0 || buffer.is_empty() || !within(context, line.more())?? {
+                if read > 0 || buffer.is_empty() || !within(context, &stall, line.more(&stall))?? {
                     return Ok(read);
                 }
             }
@@ -214,17 +281,26 @@ impl Exchange for Conversation {
     }
 
     fn write(&mut self, context: &CallContext, data: &[u8]) -> Result<(), Failure> {
-        self.on_line(context, |line| within(context, line.send(data))?)
+        self.on_line(context, |line| {
+            let stall = line.session.silence();
+            within(context, &stall, line.send(&stall, data))?
+        })
     }
 
-    /// For a push it waits for the end of the service, whose hooks may still run.
+    /// For a push it waits for the end of the service, whose hooks may still run. They
+    /// owe no word.
     fn finish(&mut self, context: &CallContext) -> Result<(), Failure> {
         let pushes = self.pushes;
         self.on_line(context, |line| match pushes {
-            true => within(context, line.wait_for_end())?,
+            true => {
+                let late = "the server did not end the service in time after the push";
+                let stall = Stall::new(Some(line.session.limits.work), late);
+                within(context, &stall, line.wait_for_end(&stall))?
+            }
             false => Ok(()),
         })?;
-        if let Some(line) = self.line.take() {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(line) = kept.line.take() {
             line.give_back();
         }
         Ok(())

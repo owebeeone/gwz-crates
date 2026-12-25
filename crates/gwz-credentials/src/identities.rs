@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use gwz_connect::IdentityKind;
 use russh::Signer;
@@ -8,7 +9,8 @@ use russh::keys::ssh_key::Signature;
 use russh::keys::ssh_key::private::KeypairData;
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, signature};
 
-use crate::{Agent, AgentError, AgentPlace, KeyFile};
+use crate::agent::Agent;
+use crate::{AgentError, AgentPlace, KeyFile};
 
 /// A public key, or a certificate for one, that a server may be offered. It
 /// holds nothing secret. Its text is the kind and the fingerprint, as `ssh-add -l`
@@ -83,8 +85,11 @@ impl From<Certificate> for Identity {
 /// The identities to offer in one sign-in, and what signs with them.
 ///
 /// Offer them in their order until the server accepts one. If signing fails, only
-/// a [clear refusal](AgentError::is_refusal) lets the next one be offered. As
-/// with an [`Agent`], a call that is dropped before it ends ends this as well.
+/// a [clear refusal](AgentError::is_refusal) lets the next one be offered.
+///
+/// Its calls are futures of tokio, for a runtime with input and output, and wait as
+/// long as the agent or the person it asks does. Dropping one ends the wait at once,
+/// whatever the agent does, and ends this as well: drop it too.
 #[derive(Debug)]
 pub struct Identities {
     offers: Vec<Identity>,
@@ -93,7 +98,7 @@ pub struct Identities {
 
 enum Holder {
     Agent(Agent),
-    File(Box<PrivateKey>),
+    File(Arc<PrivateKey>),
 }
 
 impl Identities {
@@ -102,7 +107,7 @@ impl Identities {
     /// With it, that one key and never another. A private key signs by itself,
     /// and no agent is asked. A public key must be in the agent, which signs.
     pub async fn find(
-        chosen: Option<KeyFile>,
+        chosen: Option<&KeyFile>,
         place: &AgentPlace,
     ) -> Result<Self, IdentitiesError> {
         let chosen = match chosen {
@@ -111,17 +116,17 @@ impl Identities {
                 private: Some(key),
             }) => {
                 return Ok(Self {
-                    offers: vec![identity],
-                    signer: Holder::File(key),
+                    offers: vec![identity.clone()],
+                    signer: Holder::File(Arc::clone(key)),
                 });
             }
-            Some(file) => Some(file.identity),
+            Some(file) => Some(&file.identity),
             None => None,
         };
         let mut agent = Agent::reach(place).await?;
         let mut offers = agent.identities().await?;
         if let Some(chosen) = chosen {
-            offers.retain(|offer| *offer == chosen);
+            offers.retain(|offer| offer == chosen);
             offers.truncate(1);
             if offers.is_empty() {
                 return Err(IdentitiesError::NotInAgent);

@@ -93,14 +93,16 @@ pub struct Address {
     port: Option<u16>,
     path: String,
     written: String,
-    password: bool,
+    /// That of an HTTP address is only known to be there.
+    has_password: bool,
+    password: Option<String>,
 }
 
 impl fmt::Debug for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Address")
             .field("kind", &self.kind)
-            .field("password", &self.password)
+            .field("password", &self.has_password)
             .finish_non_exhaustive()
     }
 }
@@ -145,7 +147,13 @@ impl Address {
 
     /// True when the address carries a password, even an empty or unusable one.
     pub fn has_password(&self) -> bool {
-        self.password
+        self.has_password
+    }
+
+    /// The password in an address served over SSH, decoded. An empty one is none.
+    /// Never show it: neither does anything else here.
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
     }
 
     /// The folder name a clone of this address gets by default.
@@ -170,11 +178,13 @@ pub fn parse(text: &str, platform: Platform) -> Address {
         port: None,
         path: String::new(),
         written: String::new(),
-        password: has_password(text),
+        has_password: has_password(text),
+        password: None,
     };
     if let Err(problem) = read(text, platform, &mut address) {
         address.kind = Kind::Invalid(problem);
         address.user = None;
+        address.password = None;
         address.host = None;
         address.port = None;
         address.path.clear();
@@ -318,13 +328,14 @@ fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
         },
     };
     // Also for `[user:password@host]:path`, which is no URL.
-    address.password |= user.contains(':');
+    let (name, password) = user.split_once(':').unwrap_or((user, ""));
+    address.has_password |= name.len() < user.len();
     // A leading dash would be read as an option by an SSH program.
     if user.starts_with('-') || host.starts_with('-') {
         return Err(Problem::BadHost);
     }
-    let name = user.split(':').next().filter(|name| !name.is_empty());
-    address.user = name.map(str::to_owned);
+    let filled = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+    (address.user, address.password) = (filled(name), filled(password));
     set_host(host, port, address)
 }
 

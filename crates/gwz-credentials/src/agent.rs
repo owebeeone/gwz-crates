@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
-use russh::keys::{Error as LibraryError, HashAlg, PublicKey};
+use russh::keys::{Error as LibraryError, HashAlg};
 use russh::{SendError, Signer};
 
 use crate::Identity;
@@ -30,39 +30,22 @@ pub enum AgentPlace {
 /// as long as the agent or the person it asks does. Dropping one ends the wait at
 /// once, whatever the agent does. The conversation is then over, since a late
 /// answer would be taken for that to the next question: drop the agent too.
-pub struct Agent(Client);
+pub(crate) struct Agent(Client);
 
 impl Agent {
     /// Connects to the agent at `place`.
-    pub async fn reach(place: &AgentPlace) -> Result<Self, AgentError> {
+    pub(crate) async fn reach(place: &AgentPlace) -> Result<Self, AgentError> {
         match place {
             AgentPlace::Usual(named) => {
                 let named = named.as_deref().filter(|name| !name.as_os_str().is_empty());
                 usual(named).await.map(Self)
             }
-            AgentPlace::Only(place) => Self::connect(place).await,
+            AgentPlace::Only(place) => open(place).await.map(Self),
         }
     }
 
-    /// Connects to the agent at `place`: a socket, or on Windows a named pipe.
-    pub async fn connect(place: &Path) -> Result<Self, AgentError> {
-        open(place).await.map(Self)
-    }
-
-    /// The public keys that it offers, in its order. Certificates are left out.
-    pub async fn keys(&mut self) -> Result<Vec<PublicKey>, AgentError> {
-        let identities = self.0.request_identities().await?;
-        let plain = identities
-            .into_iter()
-            .filter_map(|identity| match identity {
-                AgentIdentity::PublicKey { key, .. } => Some(key),
-                AgentIdentity::Certificate { .. } => None,
-            });
-        Ok(plain.collect())
-    }
-
     /// The keys and certificates that it offers, in its order.
-    pub async fn identities(&mut self) -> Result<Vec<Identity>, AgentError> {
+    pub(crate) async fn identities(&mut self) -> Result<Vec<Identity>, AgentError> {
         let identities = self.0.request_identities().await?;
         let identities = identities.into_iter().map(|identity| match identity {
             AgentIdentity::PublicKey { key, .. } => key.into(),

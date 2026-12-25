@@ -2,8 +2,10 @@
 //!
 //! [`Ssh`] connects, compares the server's host key with `known_hosts` before it
 //! sends anything about the user, signs in and runs Git's service on the server.
-//! So far it signs in with the first key of an SSH agent. What it does not do yet it
-//! refuses, saying so.
+//!
+//! It signs in with the key file of the remote if there is one, and then with that key
+//! alone. Else it offers the keys of the SSH agent, one after the other. A password in the
+//! address comes before both. The settings of `ssh` are not read.
 //!
 //! # Connections
 //!
@@ -38,11 +40,14 @@ use std::time::{Duration, Instant};
 use gwz_connect::{
     CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
 };
+pub use gwz_credentials::AgentPlace;
+use gwz_credentials::KeyFile;
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Pool, Rules, SystemClock};
 
 use conversation::Conversation;
 use dial::Dial;
+use session::Proof;
 
 /// The user name for an address that has none, as for every release so far.
 const USER: &str = "git";
@@ -56,12 +61,40 @@ pub struct Settings {
     /// Its `.ssh/known_hosts` lists the servers to trust; if there is none, no server
     /// is trusted.
     pub home: PathBuf,
-    /// Where the SSH agent answers: a socket, or on Windows a named pipe.
-    pub agent: Option<PathBuf>,
-    /// How long a host has to accept a connection, at whichever of its addresses, and
-    /// then again to agree on the encryption. `None`: as long as the call may take. The
-    /// time spent waiting for a place under the limit of connections does not count.
-    pub connect_limit: Option<Duration>,
+    /// Where the SSH agent answers.
+    pub agent: AgentPlace,
+    /// How long to wait for others.
+    pub limits: Limits,
+}
+
+/// How long to wait, each time, for a server, an agent and the caller. A context that ends
+/// before ends the wait. The time spent waiting for a place under the limit of connections
+/// does not count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How long a server may be silent when it owes something: 9 s. It has that time to
+    /// accept a connection, at whichever of its addresses, again to agree on the
+    /// encryption, and then for each word of an answer and each part of a request that it
+    /// takes. In the sign-in it has twice that for each answer. `None` is no limit, for
+    /// servers only.
+    pub silence: Option<Duration>,
+    /// How long an SSH agent may take for its keys or for a signature, which may wait for a
+    /// person: 2 minutes, after which most servers give up too.
+    pub agent: Duration,
+    /// How long nobody may hear anything while somebody is at work: 10 minutes. That is
+    /// the caller between two calls, such as Git when it makes a pack, and the server at the
+    /// end of a push, whose hooks may still run.
+    pub work: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            silence: Some(Duration::from_secs(9)),
+            agent: Duration::from_secs(120),
+            work: Duration::from_secs(600),
+        }
+    }
 }
 
 /// Reaches remotes over SSH.
@@ -73,15 +106,20 @@ pub struct Settings {
 pub struct Ssh {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
+    /// Hides passwords in the names of connections.
+    salt: [u8; 32],
 }
 
 impl Ssh {
     /// A connector that has no connections yet.
     pub fn new(settings: Settings) -> Self {
         let pool = Pool::new(Dial(settings.clone()), SystemClock, Rules::default());
+        let mut salt = [0; 32];
+        aws_lc_rs::rand::fill(&mut salt).expect("the system has random numbers");
         Self {
             settings,
             pool: Arc::new(pool),
+            salt,
         }
     }
 
@@ -94,28 +132,22 @@ impl Ssh {
         report: &mut Report,
     ) -> Result<Conversation, Failure> {
         context.check()?;
-        let refused = |text| Err(Failure::new(FailureKind::SignInRefused, text));
-        if address.has_password() {
-            return refused("GWZ cannot use the password in an SSH address yet");
-        }
-        if choice.identity.is_some() {
-            return refused("GWZ cannot sign in with a chosen key file over this connection yet");
-        }
-        self.settings.agent()?;
         let no_host = || Failure::new(FailureKind::Unreachable, "the address names no host");
         let host = address.host().ok_or_else(no_host)?;
         // Asked again once the server has said what it runs on.
         command::line(service, address.path(), false)?;
-        let key = Key {
+        let mut key = Key {
             scheme: "ssh",
             user: Some(address.user().unwrap_or(USER).to_owned()),
             host: host.to_owned(),
             port: address.port().unwrap_or(PORT),
-            identity: "agent".to_owned(),
+            identity: String::new(),
         };
         let limit = choice.per_host.unwrap_or(NonZeroUsize::MAX);
         loop {
-            let borrowed = self.pool.borrow(&key, limit, context);
+            let proof = self.proof(address, choice)?;
+            key.identity = proof.name(&self.salt);
+            let borrowed = self.pool.borrow(&key, &proof, limit, context);
             let mut session = borrowed.inspect_err(|failure| {
                 add(report, failure.report());
             })?;
@@ -125,10 +157,7 @@ impl Ssh {
                 add(report, Some(&session.spent));
             }
             (report.reused, report.identity) = (reused, session.spent.identity);
-            let opened = timed(&mut report.transferring, || {
-                let limit = self.settings.connect_limit.filter(|_| reused);
-                session.channel(context, limit)
-            });
+            let opened = timed(&mut report.transferring, || session.channel(context));
             if opened.is_err() && reused && context.check().is_ok() {
                 continue;
             }
@@ -139,6 +168,19 @@ impl Ssh {
             let report = std::mem::take(report);
             return Ok(Conversation::new(session, channel, service, report));
         }
+    }
+
+    /// What to sign in with now. The key file is read each time, for it may have been
+    /// replaced.
+    fn proof(&self, address: &Address, choice: &Choice) -> Result<Proof, Failure> {
+        let read = |path: &PathBuf| KeyFile::read(path, &self.settings.home);
+        let chosen = choice.identity.as_ref().map(read).transpose();
+        Ok(Proof {
+            password: address.password().map(str::to_owned),
+            chosen: chosen.map_err(|error| {
+                Failure::new(FailureKind::SignInRefused, error.to_string()).with_source(error)
+            })?,
+        })
     }
 }
 

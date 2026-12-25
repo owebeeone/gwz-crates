@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Failure, Report};
+use gwz_connect::{CallContext, Failure, FailureKind, Report};
 
 use crate::book::{Book, Grant};
 use crate::lease::Home;
@@ -117,6 +117,8 @@ impl<O: Opener> Pool<O> {
     /// allows. Borrowers with different limits may share a pool, but one with a
     /// small limit holds up the others while it waits its turn.
     ///
+    /// `proof` is for the opener, and has to be what `key` says that it is.
+    ///
     /// An idle connection may have been closed by the server meanwhile. Whoever
     /// notices drops the lease and borrows again.
     ///
@@ -125,17 +127,19 @@ impl<O: Opener> Pool<O> {
     pub fn borrow(
         &self,
         key: &Key,
+        proof: &O::Proof,
         limit: NonZeroUsize,
         context: &CallContext,
     ) -> Result<Lease<O>, Failure> {
         let mut spent = Report::default();
-        self.obtain(key, limit, context, &mut spent)
+        self.obtain(key, proof, limit, context, &mut spent)
             .map_err(|failure| failure.with_report(spent))
     }
 
     fn obtain(
         &self,
         key: &Key,
+        proof: &O::Proof,
         limit: NonZeroUsize,
         context: &CallContext,
         spent: &mut Report,
@@ -169,7 +173,7 @@ impl<O: Opener> Pool<O> {
             }
             // Freed here if opening fails in any way, a panic included.
             let place = Place::new(shared, place);
-            let failure = match shared.opener.open(&key, context) {
+            let failure = match shared.opener.open(&key, proof, context) {
                 Ok(connection) => {
                     shared.change(|book, now| book.opened(place.id, now));
                     let lease = lease(connection, false);
@@ -180,12 +184,18 @@ impl<O: Opener> Pool<O> {
                 }
                 Err(failure) => failure,
             };
+            let mut signing_in = false;
             if let Some(tried) = failure.report() {
+                signing_in = !tried.signing_in.is_zero();
                 spent.connecting += tried.connecting;
                 spent.signing_in += tried.signing_in;
                 spent.identity = tried.identity;
             }
             context.check()?;
+            if signing_in && failure.kind() == FailureKind::TimedOut {
+                // It says nothing about the host.
+                return Err(failure);
+            }
             let again = shared.change(|book, now| {
                 let again = book.refused(place.id, failure.kind(), now);
                 if again {

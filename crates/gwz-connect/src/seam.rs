@@ -38,14 +38,14 @@ pub enum Shape {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     /// The key file that the remote's configuration names. The connector then
-    /// uses that identity and no other.
+    /// uses that identity and no other, but for a password in the address.
     pub identity: Option<PathBuf>,
     /// The most connections to have to one host at a time. An open beyond it
     /// waits for a place, within its context, and does not fail for it.
     pub per_host: Option<NonZeroUsize>,
 }
 
-/// The kind of identity a server accepted.
+/// The kind of identity a server was offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentityKind {
     /// A key that an agent holds.
@@ -64,7 +64,8 @@ pub struct Report {
     pub reused: bool,
     /// How many connections were tried, the one that was used included.
     pub attempts: u32,
-    /// The kind of identity the server accepted, if it asked for one.
+    /// The kind of identity the server accepted, if it asked for one. If a sign-in
+    /// failed, the kind that was offered last.
     pub identity: Option<IdentityKind>,
     /// Time spent waiting for a place under a limit.
     pub waiting: Duration,

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gwz_connect::{CallContext, Cancel, Choice, Connector, Exchange, FailureKind, Report, Service};
 use gwz_connect_testkit::Step;
-use gwz_ssh::{Settings, Ssh};
+use gwz_ssh::{Limits, Settings, Ssh};
 
 use crate::far::stand_in::Mood;
 use crate::far::{Act, At, Conduct, Far, address, context};
@@ -159,7 +159,10 @@ fn a_cancelled_operation_leaves_the_connections_of_others() {
 fn a_connection_that_does_not_work_is_replaced_before_the_exchange() {
     let far = good("stale");
     let connector = Ssh::new(Settings {
-        connect_limit: Some(Duration::from_millis(400)),
+        limits: Limits {
+            silence: Some(Duration::from_millis(400)),
+            ..Limits::default()
+        },
         ..far.settings()
     });
     let port = far.stops(At::Never, Act::Hang);

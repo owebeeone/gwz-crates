@@ -56,16 +56,10 @@ entry = "fill"
 users = ["gwz-core"]
 
 [[capability]]
-name = "sign with an SSH agent"
-owner = "gwz-credentials"
-entry = "Agent"
-users = ["gwz-ssh"]
-
-[[capability]]
 name = "choose the SSH identities for a sign-in, and sign with them"
 owner = "gwz-credentials"
 entry = "Identities"
-users = ["planned: 4.7"]
+users = ["gwz-ssh"]
 
 [[capability]]
 name = "reach a remote over SSH"

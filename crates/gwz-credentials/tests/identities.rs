@@ -206,7 +206,7 @@ async fn a_server_takes_every_kind_and_form_of_key_file() {
                 assert_eq!(file.identity(), public.identity(), "{name}, {how}");
             }
             let file = folder.read(&path).unwrap();
-            let mut found = Identities::find(Some(file), &nobody()).await.unwrap();
+            let mut found = Identities::find(Some(&file), &nobody()).await.unwrap();
             assert_eq!(found.kind(), IdentityKind::KeyFile);
             let hashes: &[(_, &str)] = match kind {
                 "rsa" => &[
@@ -281,7 +281,7 @@ async fn a_key_whose_curve_is_only_described_is_read() {
         let file = folder.read(folder.write("key", text)).unwrap();
         let taken = file.identity().clone();
         assert!(taken.public().starts_with("ecdsa-sha2-nistp256 "));
-        let mut found = Identities::find(Some(file), &nobody()).await.unwrap();
+        let mut found = Identities::find(Some(&file), &nobody()).await.unwrap();
         assert_eq!(sign_in(&mut found, &taken, None).await.0, Some(taken));
     }
 }
@@ -462,7 +462,7 @@ async fn a_chosen_identity_is_the_only_one() {
     let private = folder.made("private", "", &["-t", "ed25519"]);
     let file = folder.read(&private).unwrap();
     let mine = file.identity().clone();
-    let mut found = Identities::find(Some(file), &place).await.unwrap();
+    let mut found = Identities::find(Some(&file), &place).await.unwrap();
     assert_eq!(found.offers(), std::slice::from_ref(&mine));
     let first = Identity::from(key(1).public_key().clone());
     let (taken, seen) = sign_in(&mut found, &first, None).await;
@@ -476,7 +476,7 @@ async fn a_chosen_identity_is_the_only_one() {
         let text = format!("# a comment\r\n\r\n{line} and a name\r\n");
         let file = folder.read(folder.write("chosen.pub", text)).unwrap();
         let chosen = file.identity().clone();
-        let mut found = Identities::find(Some(file), &place).await.unwrap();
+        let mut found = Identities::find(Some(&file), &place).await.unwrap();
         assert_eq!(found.offers(), std::slice::from_ref(&chosen));
         assert_eq!(found.kind(), IdentityKind::Agent);
         assert_eq!(sign_in(&mut found, &chosen, None).await.0, Some(chosen));
@@ -485,10 +485,10 @@ async fn a_chosen_identity_is_the_only_one() {
 
     // One that the agent does not hold: no other takes its place, nor the file beside it.
     let file = folder.read(private.with_extension("pub")).unwrap();
-    let error = Identities::find(Some(file), &place).await.unwrap_err();
+    let error = Identities::find(Some(&file), &place).await.unwrap_err();
     assert!(matches!(error, IdentitiesError::NotInAgent), "{error:?}");
     let file = folder.read(private.with_extension("pub")).unwrap();
-    let error = Identities::find(Some(file), &nobody()).await.unwrap_err();
+    let error = Identities::find(Some(&file), &nobody()).await.unwrap_err();
     assert!(
         matches!(
             error,

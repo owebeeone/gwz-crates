@@ -1,12 +1,11 @@
 //! What is sent before what, what a failure is called, and what is refused.
 
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread;
 
-use gwz_connect::{Choice, Connector, FailureKind, IdentityKind, Service};
+use gwz_connect::{Connector, FailureKind, IdentityKind};
 use gwz_git_url::{Platform, parse};
-use gwz_ssh::{Settings, Ssh};
+use gwz_ssh::{AgentPlace, Settings, Ssh};
 
 use crate::far::stand_in::{self, Mood};
 use crate::far::{Act, At, Far, HOST, RIGHT_HOST, address, context, fails, open, public};
@@ -92,7 +91,7 @@ fn a_refusal_is_told_from_a_loss() {
 #[test]
 fn an_agent_that_does_not_help_is_said_to_be_the_cause() {
     for (mood, message) in [
-        (Mood::Refuses, "did not sign"),
+        (Mood::Refuses, "nothing was signed"),
         (Mood::Babbles, "no usable answer"),
         (Mood::Leaves, "no usable answer"),
     ] {
@@ -105,7 +104,7 @@ fn an_agent_that_does_not_help_is_said_to_be_the_cause() {
     let far = good("nobody");
     let port = far.stops(At::Never, Act::Hang);
     let connector = Ssh::new(Settings {
-        agent: Some(stand_in::nowhere(&far.folder.join("none"))),
+        agent: AgentPlace::Only(stand_in::nowhere(&far.folder.join("none"))),
         ..far.settings()
     });
     let failure = fails(&connector, &address(port, "/r"));
@@ -116,40 +115,11 @@ fn an_agent_that_does_not_help_is_said_to_be_the_cause() {
     );
 }
 
-/// Nothing is tried in another way either: the shape says that it is served here.
 #[test]
-fn what_it_cannot_do_yet_is_refused_before_a_connection() {
-    let far = good("cannot");
+fn a_path_that_no_server_should_see_is_refused_before_a_connection() {
+    let far = good("path");
     let port = far.stops(At::Never, Act::Hang);
-    let connector = far.connector();
-    let refuse = |connector: &Ssh, text: &str, choice: &Choice, message: &str| {
-        let address = parse(text, Platform::Unix);
-        assert!(connector.shape(&address).is_some());
-        let opened = connector.open(&context(), &address, Service::UploadPack, choice);
-        let failure = opened.map(drop).unwrap_err();
-        assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
-        let text = format!("{failure} {failure:?}");
-        assert!(text.contains(message), "{text}");
-        assert!(!text.contains("marker"), "{text}");
-        assert_eq!(failure.report().unwrap().attempts, 0);
-    };
-    let any = Choice::default();
-    let chosen = Choice {
-        identity: Some(PathBuf::from("marker")),
-        ..Choice::default()
-    };
-    let with_password = format!("ssh://me:marker@{HOST}:{port}/r");
-    let plain = format!("ssh://me@{HOST}:{port}/r");
-    refuse(&connector, &with_password, &any, "password");
-    let with_brackets = format!("[me:marker@{HOST}:{port}]:/r");
-    refuse(&connector, &with_brackets, &any, "password");
-    refuse(&connector, &plain, &chosen, "key file");
-    let without = Ssh::new(Settings {
-        agent: None,
-        ..far.settings()
-    });
-    refuse(&without, &plain, &any, "SSH_AUTH_SOCK");
-    let failure = fails(&connector, &address(port, "/a%0Ab"));
+    let failure = fails(&far.connector(), &address(port, "/a%0Ab"));
     assert_eq!(failure.kind(), FailureKind::Protocol, "{failure}");
     assert_eq!(far.seen.connections.load(Ordering::SeqCst), 0);
 }

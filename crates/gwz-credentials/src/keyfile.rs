@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use base64ct::{Base64, Encoding};
 use russh::keys::pkcs8::decode_pkcs8;
@@ -22,11 +23,12 @@ const LIMIT: u64 = 1 << 20;
 /// selects that one key of the SSH agent.
 ///
 /// Read it again before each use, for the file may have been replaced. The
-/// private key is overwritten when this is dropped, and so is what the file held
-/// while it was read, as far as safe code can.
+/// private key is overwritten when this and the [`Identities`](crate::Identities)
+/// that sign with it are dropped, and so is what the file held while it was read, as
+/// far as safe code can.
 pub struct KeyFile {
     pub(crate) identity: Identity,
-    pub(crate) private: Option<Box<PrivateKey>>,
+    pub(crate) private: Option<Arc<PrivateKey>>,
 }
 
 impl KeyFile {
@@ -91,7 +93,7 @@ fn parse(text: &[u8]) -> Result<KeyFile, KeyFileError> {
     let key = private(label, &mut body.0)?;
     Ok(KeyFile {
         identity: PublicKey::from(key.public_key().key_data().clone()).into(),
-        private: Some(Box::new(key)),
+        private: Some(Arc::new(key)),
     })
 }
 
