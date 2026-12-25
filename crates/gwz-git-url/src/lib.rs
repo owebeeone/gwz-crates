@@ -343,7 +343,7 @@ fn set_server(
         text if text.contains(char::is_control) => Err(Problem::ControlCharacter),
         text => Ok(text),
     };
-    let (name, password, decoded) = (part(name)?, part(password)?, part(host)?);
+    let (name, password, decoded) = (part(name)?, decode(password)?, part(host)?);
     let delimiters = |text: &str| text.matches(['/', '@', ':', '[', ']']).count();
     // A leading dash would be read as an option by an SSH program.
     if name.starts_with('-') || decoded.starts_with('-') || delimiters(&decoded) > delimiters(host)

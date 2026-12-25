@@ -365,8 +365,14 @@ fn shared_list() {
         ("ssh://h.invalid%3A22/r", "Invalid BadHost", ""),
         ("ssh://%2DoProxyCommand=x/r", "Invalid BadHost", ""),
         ("ssh://%2Dx@h.invalid/r", "Invalid BadHost", ""),
+        // A password may hold any character, a user name and a host may not.
         (
             "ssh://u:a%0Ab@h.invalid/r",
+            "Ssh host=h.invalid password path=/r name=r",
+            "",
+        ),
+        (
+            "ssh://u%0Ab:a@h.invalid/r",
             "Invalid ControlCharacter password",
             "",
         ),

@@ -210,6 +210,9 @@ fn the_password_of_an_address_is_offered_first() {
     assert_eq!(report.identity, Some(IdentityKind::Agent));
     assert!(!report.reused);
     assert_eq!((sent(), far.offers()), (vec!["marker".to_owned()], vec![1]));
+    // It may hold any character.
+    with("a%0Ab").unwrap();
+    assert_eq!((sent(), far.offers()), (vec!["a\nb".to_owned()], vec![1]));
     // Neither does one without a password, and an empty one is none.
     assert!(
         !serve(&connector, &address(port, "/r"), None)
@@ -503,7 +506,7 @@ fn an_address_that_cannot_be_used_is_refused_with_the_reason() {
     let connector = far.connector();
     for (text, reason) in [
         ("ssh://-x@h.invalid/r", Problem::BadHost),
-        ("ssh://me:p%0Aw@h.invalid/r", Problem::ControlCharacter),
+        ("ssh://m%0Ae:pw@h.invalid/r", Problem::ControlCharacter),
         ("ssh://me:%ff@h.invalid/r", Problem::BadEncoding),
         ("me@-h.invalid:r", Problem::BadHost),
     ] {
