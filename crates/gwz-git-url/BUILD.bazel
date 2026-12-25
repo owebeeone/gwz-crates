@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-git-url: decides what kind of address a Git remote address is.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+rust_library(
+    name = "gwz_git_url",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    visibility = ["//visibility:public"],
+)

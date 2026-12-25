@@ -13,7 +13,7 @@ gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1.1", features = ["event", "fs", "process", "termios"] }
+rustix = { version = "1.1.7", features = ["event", "fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -28,7 +28,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1.1", features = ["pty", "stdio"] }
+rustix = { version = "1.1.7", features = ["pty", "stdio"] }
 
 # As the workspace, but the platform modules may allow unsafe code, each with its reason.
 [lints.rust]

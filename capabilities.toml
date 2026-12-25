@@ -11,13 +11,13 @@ users = ["gwz-core", "gwz-cli"]
 name = "cancel a call"
 owner = "gwz-connect"
 entry = "Cancel"
-users = ["gwz-process", "planned: 3.3", "planned: 3.6"]
+users = ["gwz-core", "gwz-cli", "gwz-py", "gwz-process", "planned: 3.6"]
 
 [[capability]]
 name = "bound a call by cancel and deadline"
 owner = "gwz-connect"
 entry = "CallContext"
-users = ["gwz-process", "planned: 3.6"]
+users = ["gwz-core", "gwz-cli", "gwz-process", "planned: 3.6"]
 
 [[capability]]
 name = "name why a remote call failed"
@@ -29,4 +29,4 @@ users = ["gwz-core", "gwz-process"]
 name = "start, contain and end a child process"
 owner = "gwz-process"
 entry = "Program"
-users = ["planned: 3.3", "planned: 3.5"]
+users = ["gwz-core", "gwz-cli", "planned: 3.5"]

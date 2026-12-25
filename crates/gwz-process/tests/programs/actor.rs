@@ -29,6 +29,12 @@ fn main() {
             eprint!("err");
             exit(code.parse().unwrap());
         }
+        // Signs its input, as far as `git` can tell.
+        ["sign"] => {
+            io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+            println!("-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----");
+            eprintln!("\n[GNUPG:] SIG_CREATED ");
+        }
         ["where"] => {
             println!("{}", std::env::current_dir().unwrap().display());
             print!("{}", std::env::var("GWZ_TEST").unwrap());

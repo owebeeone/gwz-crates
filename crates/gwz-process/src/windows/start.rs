@@ -15,7 +15,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
@@ -54,7 +54,7 @@ impl Job {
     }
 
     /// Lets what is left in the job live on.
-    pub(super) fn release(self) {
+    pub(super) fn release(&self) {
         // It fails only for a wrong handle or struct.
         let _ = self.set_limits(0);
     }
@@ -67,18 +67,20 @@ impl Job {
 }
 
 /// Starts the program of `command` in `job`, with `streams` as its standard
-/// streams and nothing else inherited. Without a console the child gets none
-/// either: Windows' own `ssh-keygen` would wait for ever on a hidden one.
+/// streams and no other handle inherited.
+///
+/// It gets gwz's console, a hidden one too, and one of its own if gwz has none.
+/// Without a console (`DETACHED_PROCESS`), `git` starts a signer that is a batch
+/// file without one as well, and the programs in that file then lose the pipes
+/// to `git`: `gpg` waits for ever for its input.
 pub(super) fn start(
     command: &Command,
     job: &Job,
     streams: [OwnedHandle; 3],
-    console: bool,
 ) -> io::Result<OwnedHandle> {
     let environment = environment(command);
     let path = environment.get(OsStr::new("PATH")).map(|(_, path)| path);
-    let program = find(command.get_program(), path)?;
-    let application = wide(program.as_os_str())?;
+    let application = wide(find(command.get_program(), path)?.as_os_str())?;
     let mut line = command_line(command)?;
     let mut block = Vec::new();
     for (name, value) in environment.values() {
@@ -130,7 +132,6 @@ pub(super) fn start(
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
     startup.lpAttributeList = attributes;
-    let detached = if console { 0 } else { DETACHED_PROCESS };
     // SAFETY: every text ends with a zero; the texts, the attribute list and
     // the arrays it points to live to the end of this function.
     let created = checked(unsafe {
@@ -140,7 +141,7 @@ pub(super) fn start(
             null(),
             null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | detached,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             block.as_ptr().cast(),
             directory.as_ref().map_or(null(), |path| path.as_ptr()),
             &raw const startup.StartupInfo,
@@ -151,13 +152,9 @@ pub(super) fn start(
     unsafe { DeleteProcThreadAttributeList(attributes) };
     created?;
     // SAFETY: the system has just given both handles to this process.
-    let (_thread, process) = unsafe {
-        (
-            OwnedHandle::from_raw_handle(started.hThread),
-            OwnedHandle::from_raw_handle(started.hProcess),
-        )
-    };
-    Ok(process)
+    let own = |handle| unsafe { OwnedHandle::from_raw_handle(handle) };
+    drop(own(started.hThread));
+    Ok(own(started.hProcess))
 }
 
 /// gwz's environment with the caller's variables on top, by upper-case name:
@@ -209,11 +206,7 @@ fn command_line(command: &Command) -> io::Result<Vec<u16>> {
                 // Those before a quote count double, and one more escapes it.
                 line.extend(std::iter::repeat_n(backslash, backslashes + 1));
             }
-            backslashes = if unit == backslash {
-                backslashes + 1
-            } else {
-                0
-            };
+            backslashes = usize::from(unit == backslash) * (backslashes + 1);
             line.push(unit);
         }
         line.extend(std::iter::repeat_n(backslash, backslashes));

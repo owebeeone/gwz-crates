@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write, pipe};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
@@ -241,30 +242,75 @@ fn ctrl_c_in_a_commit_hook_leaves_no_commit_and_no_lock() {
     eventually("the hook is gone", || !session.folder.held("child"));
 }
 
-/// Nor on a hidden console, where a question would wait for ever.
+/// Starts the actor's `gwz` as an editor or a service starts it, and returns
+/// its report.
+fn without_a_window(flags: u32, kind: &str, folder: &Folder, command: &[&str]) -> String {
+    let report = folder.path().join("report");
+    let _ = fs::remove_file(&report);
+    let mut gwz = Command::new(actor());
+    gwz.args(["gwz", kind, "20", report.to_str().unwrap()])
+        .args(command)
+        .creation_flags(flags);
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(git_itself()).chain(std::env::split_paths(&path));
+    gwz.env("PATH", std::env::join_paths(path).unwrap());
+    assert!(gwz.status().unwrap().success());
+    folder.read("report")
+}
+
+/// The folder of the real `git.exe`. The one in Git's `cmd` folder only starts
+/// that, with a hidden console if there is none, and so hides the fault.
+fn git_itself() -> PathBuf {
+    let output = Command::new("git").arg("--exec-path").output().unwrap();
+    let path = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    let folder = path.join("../../bin");
+    assert!(folder.join("git.exe").exists(), "{}", folder.display());
+    folder
+}
+
+/// Without a console at all, and with a hidden one.
+const NO_WINDOW: [(&str, u32); 2] = [("detached", DETACHED_PROCESS), ("hidden", CREATE_NO_WINDOW)];
+
+/// Such as a wrapper around `gpg`. If `git` has no console, the program in the
+/// file gets none of the pipes, and waits.
 #[test]
-fn without_a_console_the_child_has_none() {
-    for (name, flags) in [("detached", DETACHED_PROCESS), ("hidden", CREATE_NO_WINDOW)] {
-        let folder = Folder::new(name);
-        let (actor, report) = (actor(), format!("{}/report", folder.text()));
-        let status = Command::new(&actor)
-            .args([
-                "gwz",
-                "terminal",
-                "25",
-                &report,
-                actor.to_str().unwrap(),
-                "terminal?",
-            ])
-            .creation_flags(flags)
-            .status();
-        assert!(status.unwrap().success());
-        let report = folder.read("report");
-        assert!(
-            report.starts_with("ended Some(0) [false] []"),
-            "{name}: {report}"
-        );
+fn a_batch_file_can_sign_without_a_console_window() {
+    for (name, flags) in NO_WINDOW {
+        for kind in ["terminal", "quiet"] {
+            let folder = Folder::new(&format!("batch-{name}-{kind}"));
+            let repository = Repository::with_batch_signer(&folder, "sign");
+            let repo = format!("{}\\repo", folder.text());
+            let command = [&["git", "-C", &repo][..], &commit_words()].concat();
+            let report = without_a_window(flags, kind, &folder, &command);
+            assert!(
+                report.starts_with("ended Some(0)"),
+                "{name} {kind}: {report}"
+            );
+            repository.assert_signed();
+        }
     }
+}
+
+#[test]
+fn the_reason_of_a_failed_batch_signer_is_shown_without_a_console_window() {
+    for (name, flags) in NO_WINDOW {
+        for kind in ["terminal", "quiet"] {
+            let folder = Folder::new(&format!("reason-{name}-{kind}"));
+            let repository = Repository::with_batch_signer(&folder, "fail 3");
+            let repo = format!("{}\\repo", folder.text());
+            let command = [&["git", "-C", &repo][..], &commit_words()].concat();
+            let report = without_a_window(flags, kind, &folder, &command);
+            assert!(
+                report.starts_with("ended Some(128)") && report.contains("data:\nerr"),
+                "{name} {kind}: {report}"
+            );
+            repository.assert_untouched();
+        }
+    }
+}
+
+fn commit_words() -> Vec<&'static str> {
+    COMMIT.split(' ').collect()
 }
 
 #[test]

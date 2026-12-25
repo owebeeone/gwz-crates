@@ -1,6 +1,7 @@
 //! Running a contained child to its end. The parts that wait each have a
 //! thread, and all report to one channel.
 
+use std::cell::Cell;
 use std::io::ErrorKind::{Interrupted, TimedOut};
 use std::io::{self, PipeReader, Read, Write};
 use std::process::{Command, ExitStatus, Output};
@@ -12,8 +13,8 @@ use crate::ProcessError;
 use crate::error::Task;
 use crate::platform::{self, Contained, Stream, Tell, Told};
 
-/// How long a child that was told to end may take, to remove its lock files.
-/// One that was killed gets as long again, and is then left.
+/// How long a child that was told to end may take, with what it started, to
+/// remove lock files. One that was killed gets as long again, and is then left.
 pub(crate) const GRACE: Duration = Duration::from_secs(1);
 /// How often to look after a child of which nothing is reported.
 const LOOK: Duration = Duration::from_millis(250);
@@ -21,6 +22,8 @@ const LOOK: Duration = Duration::from_millis(250);
 pub(crate) enum Event {
     /// The child has ended, and has been reaped. `None` if its status is lost.
     Exited(Option<ExitStatus>),
+    /// One of the output streams has ended: nobody holds it any more.
+    Closed,
     /// The child wrote more than the caller allows.
     TooMuch,
     /// The call was cancelled. The context says so too; this ends the wait.
@@ -30,33 +33,47 @@ pub(crate) enum Event {
     Platform(platform::Event),
 }
 
-/// The channel's receiving end.
-pub(crate) struct Events(Receiver<Event>);
+/// The channel's receiving end, and what it has told.
+pub(crate) struct Events {
+    from: Receiver<Event>,
+    running: Cell<bool>,
+    streams: Cell<usize>,
+}
 
 impl Events {
     /// The next event, or `None` at `end`.
     pub(crate) fn next(&self, end: Instant) -> Option<Event> {
         let left = end.saturating_duration_since(Instant::now());
-        self.0.recv_timeout(left).ok()
+        let event = self.from.recv_timeout(left).ok()?;
+        match event {
+            Event::Exited(_) => self.running.set(false),
+            Event::Closed => self.streams.set(self.streams.get() - 1),
+            _ => {}
+        }
+        Some(event)
     }
 
     /// Waits for the end of a child that was told to end, and calls `kill` if
     /// that takes longer than the grace time. It returns in any case: a child
     /// may be one that gwz has no right to end.
     pub(crate) fn exited_or(&self, kill: impl FnOnce()) {
-        let exited = || {
-            let end = Instant::now() + GRACE;
-            while let Some(event) = self.next(end) {
-                if matches!(event, Event::Exited(_)) {
-                    return true;
-                }
-            }
-            false
-        };
-        if !exited() {
+        if !self.settled() {
             kill();
-            exited();
+            self.wait_until(|| !self.running.get());
         }
+    }
+
+    /// Waits for the end of the child and of what it started, which got the same
+    /// signal: a hook puts back what it has changed after `git` itself has gone.
+    /// A program is taken for ended when it no longer holds the output.
+    pub(crate) fn settled(&self) -> bool {
+        self.wait_until(|| !self.running.get() && self.streams.get() == 0)
+    }
+
+    fn wait_until(&self, holds: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + GRACE;
+        while !holds() && self.next(end).is_some() {}
+        holds()
     }
 }
 
@@ -70,8 +87,12 @@ pub(crate) fn run(
     terminal: bool,
 ) -> Result<Output, ProcessError> {
     let failed = |error| task.not_started(error);
-    let (send, events) = channel();
-    let events = Events(events);
+    let (send, from) = channel();
+    let events = Events {
+        from,
+        running: Cell::new(true),
+        streams: Cell::new(2),
+    };
     let cancelled = send.clone();
     let _guard = task.call.cancel().on_cancel(move || {
         let _ = cancelled.send(Event::Cancelled);
@@ -94,7 +115,7 @@ pub(crate) fn run(
     }
     if !status.is_some_and(|status| status.success()) {
         // After a cancel, the failure is its effect.
-        task.check()?;
+        task.check().inspect_err(|_| _ = events.settled())?;
     }
     let output = Output {
         status: status.ok_or_else(|| task.limit("its exit status was lost"))?,
@@ -122,7 +143,7 @@ fn watch(
             Some(Event::Exited(status)) => return Ok(status),
             Some(Event::TooMuch) => return Err(task.limit(TOO_MUCH)),
             Some(Event::Platform(event)) => child.handle(task, event)?,
-            Some(Event::Cancelled) => {}
+            Some(Event::Cancelled | Event::Closed) => {}
             None => child.look(task),
         }
         task.check()?;
@@ -175,12 +196,12 @@ fn read(mut from: PipeReader, told: &Told, limit: usize, events: &Sender<Event>)
         left = left.or_else(|| platform::left_if_told(&from, told));
         let most = left.map_or(buffer.len(), |left| buffer.len().min(left));
         if most == 0 {
-            return data;
+            break;
         }
         let count = match from.read(&mut buffer[..most]) {
             // On Windows it is told by a read that is cut short.
             Err(error) if matches!(error.kind(), Interrupted | TimedOut) => continue,
-            Ok(0) | Err(_) => return data,
+            Ok(0) | Err(_) => break,
             Ok(count) => count,
         };
         left = left.map(|left| left - count);
@@ -190,4 +211,6 @@ fn read(mut from: PipeReader, told: &Told, limit: usize, events: &Sender<Event>)
             let _ = events.send(Event::TooMuch);
         }
     }
+    let _ = events.send(Event::Closed);
+    data
 }

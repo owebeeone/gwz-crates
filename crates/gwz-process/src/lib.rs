@@ -16,8 +16,9 @@
 //! child itself fails, and when gwz is killed. After success, whatever the
 //! child left running, such as `git credential-cache`, lives on.
 //!
-//! The child is told to end and has up to a second for it, so that `git`
-//! removes its lock files; then it is killed. Windows can tell it only by the
+//! The child is told to end and has up to a second for it, with what it has
+//! started, so that `git` removes its lock files and a hook puts back what it
+//! has changed; then they are killed. Windows can tell them only by the
 //! Ctrl-C that also reached gwz's console. A child that runs out of time there
 //! is killed at once, and `git` leaves its lock file. No call can tell a cancel
 //! by Ctrl-C from any other, so in a console every cancelled child gets that
@@ -55,7 +56,9 @@
 //! and so could read the input or add to the output. No call hangs on it: a
 //! call ends when its child ends, not when a pipe closes.
 //! On Unix every descriptor here is close-on-exec from the start, so nothing
-//! leaks; on macOS that needs a temporary directory gwz can write to.
+//! leaks; on macOS that needs a temporary directory gwz can write to, and does
+//! not hold for a pager's input, which a program started at the same moment on
+//! another thread can keep open.
 //!
 //! Nothing else in the program may reap children it did not start
 //! (`waitpid(-1)`) or ignore `SIGCHLD`.

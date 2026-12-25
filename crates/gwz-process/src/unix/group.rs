@@ -146,7 +146,7 @@ impl Group {
     /// The child was stopped: by Ctrl-Z, or because it asked for a terminal it
     /// does not have.
     fn stopped(&mut self, task: Task<'_>, signal: i32) -> Result<(), ProcessError> {
-        if is_one_of([Signal::TTIN, Signal::TTOU], signal) {
+        if matches!(signal, libc::SIGTTIN | libc::SIGTTOU) {
             if self.lend() != Some(Ok(true)) {
                 return Err(task.limit("it needs a terminal to ask the user something"));
             }
@@ -189,9 +189,10 @@ impl Group {
         events.exited_or(|| self.signal(Signal::KILL));
     }
 
-    /// Ends the watch over a child that has ended: a successful one leaves what
-    /// it started, a failed one does not. Returns whether Ctrl-C reached them.
-    pub(crate) fn release(mut self, events: &Events, status: Option<ExitStatus>) -> bool {
+    /// Sees to a child that has ended: when this is dropped, a successful one
+    /// leaves what it started, a failed one does not. Returns whether Ctrl-C
+    /// reached them.
+    pub(crate) fn release(&mut self, events: &Events, status: Option<ExitStatus>) -> bool {
         self.released = status.is_some_and(|status| status.success());
         let Some(screen) = self.screen.take() else {
             return false;
@@ -229,14 +230,9 @@ impl Drop for Group {
     }
 }
 
-fn is_one_of(signals: [Signal; 2], signal: i32) -> bool {
-    signals.map(Signal::as_raw).contains(&signal)
-}
-
 /// Whether it ended by a signal the terminal sends to its foreground group.
 fn interrupted(status: Option<ExitStatus>) -> bool {
-    let signal = status.and_then(|status| status.signal());
-    signal.is_some_and(|signal| is_one_of([Signal::INT, Signal::QUIT], signal))
+    status.is_some_and(|status| matches!(status.signal(), Some(libc::SIGINT | libc::SIGQUIT)))
 }
 
 /// Reports each stop of a process, and its end. It does not reap it, so that

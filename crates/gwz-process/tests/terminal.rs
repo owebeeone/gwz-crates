@@ -474,3 +474,27 @@ fn ctrl_c_in_a_commit_hook_leaves_no_commit_and_no_lock() {
     repository.assert_untouched();
     eventually("the hook is gone", || !session.folder.held("child"));
 }
+
+/// `git` itself is gone at once, and gwz used to kill the hook then.
+#[test]
+fn after_ctrl_c_a_commit_hook_may_put_back_what_it_changed() {
+    let script = format!("gwz terminal 25 git -C \"$F/repo\" {COMMIT}");
+    let mut session = Session::new(
+        "tidy-hook",
+        &format!("while ! [ -e $F/go ]; do :; done; {script}"),
+    );
+    let folder = session.folder.text();
+    let hook = format!(
+        "trap 'sleep 0.3; : >{folder}/tidied; exit 1' INT TERM\n: >{folder}/asked\n\
+         while :; do sleep 0.01; done"
+    );
+    let repository = Repository::with_hook(&session.folder, &hook);
+    session.go();
+    session.folder.wait_for("asked");
+    session.type_keys("\x03");
+    let report = session.report();
+    assert!(report.starts_with("Cancelled: "), "{report}");
+    assert!(session.folder.path().join("tidied").exists());
+    repository.assert_untouched();
+    session.assert_given_back();
+}

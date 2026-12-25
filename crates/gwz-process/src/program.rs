@@ -6,7 +6,7 @@ use std::process::{Child, Command, ExitStatus, Output};
 use gwz_connect::CallContext;
 
 use crate::error::Task;
-use crate::{ProcessError, platform, run};
+use crate::{ProcessError, run};
 
 /// The right to use the terminal. Unix has one foreground process group, so
 /// only one child at a time may ask the user something.
@@ -145,7 +145,9 @@ impl Program {
         let task = Task { call, program };
         task.check()?;
         let failed = |error| task.not_started(error);
-        let (theirs, input) = platform::pipe().map_err(failed)?;
+        // Not the platform's own pipe: at the end of a named one, as that is on
+        // macOS, `less` waits for more.
+        let (theirs, input) = io::pipe().map_err(failed)?;
         let child = self.command.stdin(theirs).spawn().map_err(failed)?;
         Ok(Pager {
             child,

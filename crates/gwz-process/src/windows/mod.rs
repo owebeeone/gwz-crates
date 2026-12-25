@@ -59,7 +59,7 @@ impl Contained {
             console: has_console(),
         };
         let job = &contained.job;
-        let process = start::start(&command, job, streams, contained.console).map_err(failed)?;
+        let process = start::start(&command, job, streams).map_err(failed)?;
         let send = send.clone();
         let report = move || {
             let _ = send.send(run::Event::Exited(exit_status(&process).ok()));
@@ -84,10 +84,10 @@ impl Contained {
         self.job.end();
     }
 
-    /// Ends the watch over a child that has ended: a successful one leaves what
-    /// it started, a failed one does not. Returns whether it died of Ctrl-C,
-    /// which the child can see before gwz's own handler runs.
-    pub(crate) fn release(self, _events: &Events, status: Option<ExitStatus>) -> bool {
+    /// Sees to a child that has ended: when this is dropped, a successful one
+    /// leaves what it started, a failed one does not. Returns whether it died of
+    /// Ctrl-C, which the child can see before gwz's own handler runs.
+    pub(crate) fn release(&mut self, _events: &Events, status: Option<ExitStatus>) -> bool {
         // Native programs end with the system's code for it; Git Bash programs,
         // `git` among them, with 130 or the signal's number in the second byte.
         let codes =

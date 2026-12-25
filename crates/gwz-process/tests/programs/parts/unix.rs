@@ -94,11 +94,19 @@ pub(crate) fn shell(go: &str, job: &[&str]) {
         .write(true)
         .open("/dev/tty")
         .unwrap();
-    let child = Command::new(job[0])
-        .args(&job[1..])
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut command = Command::new(job[0]);
+    command.args(&job[1..]).process_group(0);
+    let theirs = tty.try_clone().unwrap();
+    // SAFETY: all are plain system calls.
+    unsafe {
+        // Before the job starts, or it could find itself in the background.
+        command.pre_exec(move || {
+            tcsetpgrp(&theirs, getpgrp())?;
+            libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let child = command.spawn().unwrap();
     let job = Pid::from_child(&child);
     loop {
         tcsetpgrp(&tty, job).unwrap();

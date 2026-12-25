@@ -48,6 +48,20 @@ fn a_dropped_guard_removes_its_callback() {
 }
 
 #[test]
+fn cancelling_tells_whether_anything_was_waiting_also_afterwards() {
+    let cancel = Cancel::new();
+    let _guard = cancel.on_cancel(counter().1);
+    assert!(cancel.cancel());
+    assert!(cancel.cancel());
+
+    let cancel = Cancel::new();
+    drop(cancel.on_cancel(counter().1));
+    assert!(!cancel.cancel());
+    let _late = cancel.on_cancel(counter().1);
+    assert!(!cancel.cancel());
+}
+
+#[test]
 fn a_callback_may_use_the_signal_and_drop_its_own_guard() {
     let cancel = Cancel::new();
     let own = Arc::new(Mutex::new(None));

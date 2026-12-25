@@ -18,6 +18,8 @@ fn run(callback: impl FnOnce()) {
 #[derive(Default)]
 struct State {
     cancelled: bool,
+    /// Whether there was a callback when it was cancelled.
+    heard: bool,
     next: u64,
     waiting: BTreeMap<u64, Callback>,
     /// The callback `cancel` is running now, and on which thread.
@@ -54,12 +56,16 @@ impl Cancel {
     /// time in the order they were registered. Only the first call runs them;
     /// a later or concurrent call returns at once, perhaps before they end.
     /// A callback that panics does not stop the others.
-    pub fn cancel(&self) {
+    ///
+    /// Returns whether anything was waiting to be told when this was first
+    /// called; every later call gives the same answer.
+    pub fn cancel(&self) -> bool {
         let mut state = self.shared.lock();
         if state.cancelled {
-            return;
+            return state.heard;
         }
-        state.cancelled = true;
+        let heard = !state.waiting.is_empty();
+        (state.cancelled, state.heard) = (true, heard);
         self.shared.changed.notify_all();
         while let Some((id, callback)) = state.waiting.pop_first() {
             state.running = Some((id, thread::current().id()));
@@ -69,6 +75,7 @@ impl Cancel {
             state.running = None;
             self.shared.changed.notify_all();
         }
+        heard
     }
 
     /// Whether [`cancel`](Self::cancel) has been called.

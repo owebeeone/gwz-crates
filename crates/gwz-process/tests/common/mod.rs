@@ -139,12 +139,17 @@ impl Repository {
 
     /// With a hook that hangs, holding `child`.
     pub fn with_stuck_hook(folder: &Folder) -> Self {
-        let repository = Self::new(folder);
-        let hook = repository.0.join(".git/hooks/pre-commit");
         let [actor, held] = [actor(), folder.path().join("child")]
             .map(|path| path.to_str().unwrap().replace('\\', "/"));
+        Self::with_hook(folder, &format!("'{actor}' hold '{held}'"))
+    }
+
+    /// With this shell script as a hook that runs before a commit.
+    pub fn with_hook(folder: &Folder, script: &str) -> Self {
+        let repository = Self::new(folder);
+        let hook = repository.0.join(".git/hooks/pre-commit");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        fs::write(&hook, format!("#!/bin/sh\n'{actor}' hold '{held}'\n")).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
         cfg_if::cfg_if! {
             if #[cfg(unix)] {
                 use std::os::unix::fs::PermissionsExt;
@@ -166,6 +171,17 @@ impl Repository {
         repository.git(&["config", "commit.gpgSign", "true"]);
         repository.git(&["config", "gpg.format", "ssh"]);
         repository.git(&["config", "user.signingKey", key.to_str().unwrap()]);
+        repository
+    }
+
+    /// Signing with a batch file in which the actor plays `part`.
+    pub fn with_batch_signer(folder: &Folder, part: &str) -> Self {
+        let repository = Self::new(folder);
+        let signer = folder.path().join("signer.cmd");
+        fs::write(&signer, format!("@\"{}\" {part}\r\n", actor().display())).unwrap();
+        let signer = signer.to_str().unwrap().replace('\\', "/");
+        repository.git(&["config", "commit.gpgSign", "true"]);
+        repository.git(&["config", "gpg.program", &signer]);
         repository
     }
 
