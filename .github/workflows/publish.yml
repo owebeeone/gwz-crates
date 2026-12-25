@@ -2,9 +2,9 @@
 # hand; a dry run unless unticked. A run that stopped can be started again: scripts/publish.py
 # skips what is there, and refuses a crate that changed without a new version.
 #
-# crates.io accepts the FIRST publication of a name only with an API token: put it in the
-# CARGO_REGISTRY_TOKEN secret of the `crates-io` environment for that run. Then give each crate a
-# trusted publisher (this repository, publish.yml, environment crates-io) and delete the secret.
+# It signs in as the trusted publisher of each crate (this repository, publish.yml, environment
+# crates-io), which crates.io accepts only for a name it has: bootstrap-crates.yml registers those.
+# A CARGO_REGISTRY_TOKEN secret in the environment, if there is one, is used in its place.
 name: Publish
 
 on:
@@ -59,7 +59,7 @@ jobs:
     needs: verify
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    # The first run waits twice for the limit on new names, ten minutes each.
+    # New names have a limit at crates.io; publish.py waits for it.
     timeout-minutes: 60
     environment: crates-io
     permissions:

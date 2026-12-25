@@ -1,4 +1,4 @@
-"""publish.py on a small workspace of its own, against a stand-in for crates.io on this machine.
+"""publish.py and bootstrap.py on a small workspace of its own, against a stand-in for crates.io on this machine.
 Run: python3 scripts/test_publish.py"""
 
 import contextlib
@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bootstrap  # noqa: E402
 import publish  # noqa: E402
 
 PACKAGE = '[package]\nname = "{0}"\nversion = "0.1.0"\nedition = "2024"\nlicense = "MIT"\ndescription = "-"\n'
@@ -114,6 +115,32 @@ class Publishing(unittest.TestCase):
         self.assertEqual((1, []), (status, asked))
         self.assertIn("gwz-first 0.1.0: CHANGED", said)
         self.assertIn("gwz-second 0.1.0: to publish", said)
+
+    def test_a_placeholder_is_registered_once_for_each_name(self):
+        asked, real = [], publish.cargo
+
+        def cargo(*command):
+            if command[0] != "publish":
+                return real(*command)
+            name = Path(command[-1]).parent.name
+            asked.append(name)
+            if len(asked) == 2:
+                return 101, publish.TOO_MANY
+            (self.site / "gw/z-").mkdir(parents=True, exist_ok=True)
+            (self.site / "gw/z-" / name).write_text(json.dumps({"vers": bootstrap.VERSION}) + "\n")
+            return 0, ""
+
+        with (
+            mock.patch.object(publish, "cargo", cargo),
+            mock.patch.object(publish.time, "sleep") as slept,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual((0, []), (bootstrap.main(["--index", self.url]), asked))
+            self.assertEqual(0, bootstrap.main(["--upload", "--index", self.url]))
+            self.assertEqual(["gwz-first", "gwz-second", "gwz-second"], asked)
+            slept.assert_called_once_with(publish.WAIT_SECONDS)
+            self.assertEqual((0, 3), (bootstrap.main(["--upload", "--index", self.url]), len(asked)))
 
 
 if __name__ == "__main__":
