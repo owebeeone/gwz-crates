@@ -5,7 +5,8 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | Crate | Owns | Must not own | Line limit |
 |---|---|---|---:|
 | `gwz-git-url` | Deciding what kind of address a Git remote is | Any I/O; rewriting between SSH and HTTPS | 400 |
-| `gwz-connect` | The seam: call context (cancel, deadline) and failure kinds | Any protocol or credential | 500 |
+| `gwz-connect` | The seam: connector and exchange, call context (cancel, deadline), failure kinds | Any protocol or credential; any runtime | 500 |
+| `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 600 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
 | `gwz-credentials` | Getting a user name and password from Git's credential helpers | Using them; storing them; any protocol | 1,500 |
 
@@ -15,9 +16,10 @@ Dependencies point one way, and nothing here depends on gwz-core:
 gwz-git-url  <-  gwz-connect  <-  later crates  <-  gwz-core, gwz-cli, gwz-py
 ```
 
-`gwz-connect` may use `gwz-git-url`, not the reverse. `gwz-process` uses
-`gwz-connect`, and is the only crate with `unsafe` code. `gwz-credentials` uses
-`gwz-connect` and `gwz-process`.
+`gwz-connect` uses `gwz-git-url`, not the reverse. `gwz-connect-testkit` uses
+both and is only ever a dev-dependency. `gwz-process` uses `gwz-connect`, and is
+the only crate with `unsafe` code. `gwz-credentials` uses `gwz-connect` and
+`gwz-process`.
 
 ## Checks
 

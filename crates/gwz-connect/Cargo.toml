@@ -1,11 +1,14 @@
 [package]
 name = "gwz-connect"
-description = "The call context and failure kinds shared by everything in GWZ that talks to a remote"
+description = "The seam between GWZ and whatever reaches a remote: connector, call context and failure kinds"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+gwz-git-url = { version = "0.1.0", path = "../gwz-git-url" }
 
 [lints]
 workspace = true

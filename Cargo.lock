@@ -27,6 +27,17 @@ dependencies = [
 [[package]]
 name = "gwz-connect"
 version = "0.1.0"
+dependencies = [
+ "gwz-git-url",
+]
+
+[[package]]
+name = "gwz-connect-testkit"
+version = "0.1.0"
+dependencies = [
+ "gwz-connect",
+ "gwz-git-url",
+]
 
 [[package]]
 name = "gwz-credentials"

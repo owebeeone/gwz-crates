@@ -17,6 +17,7 @@ on:
         options:
           - gwz-git-url
           - gwz-connect
+          - gwz-connect-testkit
           - gwz-process
           - gwz-credentials
       dry_run:

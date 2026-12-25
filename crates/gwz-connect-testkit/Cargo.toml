@@ -1,0 +1,20 @@
+[package]
+name = "gwz-connect-testkit"
+description = "Tests every connector of gwz-connect must pass, and a scripted connector to test its callers with"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+gwz-git-url = { version = "0.1.0", path = "../gwz-git-url" }
+
+[lints]
+workspace = true
+
+# Its own program: it starts itself again as the child.
+[[test]]
+name = "child"
+harness = false

@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::Report;
+
 /// Why a call to a remote failed, as far as the user is told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FailureKind {
@@ -40,6 +42,7 @@ pub struct Failure {
     kind: FailureKind,
     text: String,
     source: Option<Box<dyn Error + Send + Sync + 'static>>,
+    report: Option<Box<Report>>,
 }
 
 impl Failure {
@@ -49,6 +52,7 @@ impl Failure {
             kind,
             text: text.into(),
             source: None,
+            report: None,
         }
     }
 
@@ -59,6 +63,19 @@ impl Failure {
     ) -> Self {
         self.source = Some(source.into());
         self
+    }
+
+    /// The same failure with what [`Connector::open`](crate::Connector::open)
+    /// did before it gave up.
+    pub fn with_report(mut self, report: Report) -> Self {
+        self.report = Some(Box::new(report));
+        self
+    }
+
+    /// The report of an open that failed. Any other call that fails has an
+    /// exchange to ask instead.
+    pub fn report(&self) -> Option<&Report> {
+        self.report.as_deref()
     }
 
     /// The kind of the failure.

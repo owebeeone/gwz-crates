@@ -2,12 +2,13 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 exports_files(["Cargo.toml"])
 
-# gwz-connect: the call context and failure kinds of everything that talks to a remote.
+# gwz-connect: the seam between the core and whatever reaches a remote, its call context and failure kinds.
 # Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
 rust_library(
     name = "gwz_connect",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     edition = "2024",
+    deps = ["//gwz-crates/crates/gwz-git-url:gwz_git_url"],
     visibility = ["//visibility:public"],
 )
