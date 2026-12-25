@@ -118,12 +118,12 @@ pub(crate) fn run(
         task.check().inspect_err(|_| _ = events.settled())?;
     }
     let output = Output {
-        status: status.ok_or_else(|| task.limit("its exit status was lost"))?,
+        status: status.ok_or_else(|| task.fail(ProcessError::Limit, "its exit status was lost"))?,
         stdout: stdout.finish(),
         stderr: stderr.finish(),
     };
     if output.stdout.len().max(output.stderr.len()) > limit {
-        return Err(task.limit(TOO_MUCH));
+        return Err(task.fail(ProcessError::Limit, TOO_MUCH));
     }
     Ok(output)
 }
@@ -141,7 +141,7 @@ fn watch(
         match events.next(task.deadline().map_or(look, |end| end.min(look))) {
             // Before the check: a cancel does not undo what the child has done.
             Some(Event::Exited(status)) => return Ok(status),
-            Some(Event::TooMuch) => return Err(task.limit(TOO_MUCH)),
+            Some(Event::TooMuch) => return Err(task.fail(ProcessError::Limit, TOO_MUCH)),
             Some(Event::Platform(event)) => child.handle(task, event)?,
             Some(Event::Cancelled | Event::Closed) => {}
             None => child.look(task),

@@ -33,12 +33,13 @@ use crate::run::{self, Events};
 /// Waits for a line, which releases it, or for the end of its input, which
 /// means that gwz has gone. It must not be stopped with the group, for then it
 /// could do neither: a child may ignore Ctrl-Z and end while it is stopped. Nor
-/// may it die with gwz when the terminal goes, for a child may ignore that.
-const WATCH: &str = "trap '' HUP TSTP TTIN TTOU; read x && exit 0; kill -9 0";
+/// may it die when the terminal goes or when the group is told to end, for a child
+/// may ignore that, and then gwz may go before it has killed the child.
+const WATCH: &str = "trap '' HUP TERM TSTP TTIN TTOU; read x && exit 0; kill -9 0";
 /// The same, and puts the terminal's modes back when gwz has gone. The empty
 /// line tells gwz that the modes are saved.
-const WATCH_TERMINAL: &str = "trap '' HUP TSTP TTIN TTOU; m=$(stty -g </dev/tty) && echo && \
-     read x && exit 0; stty \"$m\" </dev/tty; kill -9 0";
+const WATCH_TERMINAL: &str = "trap '' HUP TERM TSTP TTIN TTOU; m=$(stty -g </dev/tty) && \
+     echo && read x && exit 0; stty \"$m\" </dev/tty; kill -9 0";
 
 /// How long to wait for a stop signal gwz sent to itself to take effect.
 const STOPPING: Duration = Duration::from_millis(50);
@@ -129,7 +130,7 @@ impl Group {
                     task.call.cancel().cancel();
                     task.check()?;
                 }
-                Err(task.limit("the process that guards it ended"))
+                Err(task.fail(ProcessError::Limit, "the process that guards it ended"))
             }
         }
     }
@@ -148,8 +149,10 @@ impl Group {
     fn stopped(&mut self, task: Task<'_>, signal: i32) -> Result<(), ProcessError> {
         if matches!(signal, libc::SIGTTIN | libc::SIGTTOU) {
             if self.lend() != Some(Ok(true)) {
-                return Err(task.limit("it needs a terminal to ask the user something"));
+                let reason = "it needs a terminal to ask the user something";
+                return Err(task.fail(ProcessError::NoTerminal, reason));
             }
+            self.signal(Signal::CONT);
         } else if let Some(screen) = &mut self.screen {
             // gwz stops as well, so that its shell takes the terminal back,
             // and goes on when the shell continues it.
@@ -157,11 +160,9 @@ impl Group {
                 let _ = kill_current_process_group(Signal::TSTP);
                 let _ = task.call.wait_until(Instant::now() + STOPPING);
             });
-        } else {
-            // Somebody stopped it by hand, and can continue it.
-            return Ok(());
+            self.signal(Signal::CONT);
         }
-        self.signal(Signal::CONT);
+        // Otherwise somebody stopped it by hand, and can continue it.
         Ok(())
     }
 
@@ -213,14 +214,13 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if self.released {
-            let _ = kill_process(self.id, Signal::KILL);
-        } else {
+        if !self.released {
             self.signal(Signal::KILL);
             // Once more: macOS signals the members it has listed, so a process
             // started at that moment can be missed.
             self.signal(Signal::KILL);
         }
+        let _ = kill_process(self.id, Signal::KILL);
         if let Some(screen) = &self.screen {
             screen.take_back(self.id, true);
         }

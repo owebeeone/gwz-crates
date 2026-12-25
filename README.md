@@ -7,6 +7,7 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | `gwz-git-url` | Deciding what kind of address a Git remote is | Any I/O; rewriting between SSH and HTTPS | 400 |
 | `gwz-connect` | The seam: call context (cancel, deadline) and failure kinds | Any protocol or credential | 500 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
+| `gwz-credentials` | Getting a user name and password from Git's credential helpers | Using them; storing them; any protocol | 1,500 |
 
 Dependencies point one way, and nothing here depends on gwz-core:
 
@@ -15,7 +16,8 @@ gwz-git-url  <-  gwz-connect  <-  later crates  <-  gwz-core, gwz-cli, gwz-py
 ```
 
 `gwz-connect` may use `gwz-git-url`, not the reverse. `gwz-process` uses
-`gwz-connect`, and is the only crate with `unsafe` code.
+`gwz-connect`, and is the only crate with `unsafe` code. `gwz-credentials` uses
+`gwz-connect` and `gwz-process`.
 
 ## Checks
 

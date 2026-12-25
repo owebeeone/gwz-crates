@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gwz-git-url", "crates/gwz-connect", "crates/gwz-process"]
+members = ["crates/gwz-git-url", "crates/gwz-connect", "crates/gwz-process", "crates/gwz-credentials"]
 
 [workspace.package]
 version = "0.1.0"

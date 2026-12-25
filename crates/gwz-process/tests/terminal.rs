@@ -284,6 +284,27 @@ fn killing_gwz_ends_the_program_and_restores_the_modes() {
     });
 }
 
+/// A cancelled program has a second to end. A second Ctrl-C or a kill of gwz in
+/// that second leaves only the watcher to end a program that goes on.
+#[test]
+fn killing_gwz_ends_a_program_that_was_told_to_end_and_did_not() {
+    let folder = Folder::new("told");
+    let child = "trap ': >told' TERM; echo $$ >pid; while :; do sleep 0.05; done";
+    let mut gwz = Command::new(actor())
+        .current_dir(folder.path())
+        .args(["gwz", "quiet", "2", "report", "/bin/sh", "-c", child])
+        .spawn()
+        .unwrap();
+    folder.wait_for("told");
+    gwz.kill().unwrap();
+    gwz.wait().unwrap();
+    let child = Pid::from_raw(folder.read("pid").trim().parse().unwrap()).unwrap();
+    eventually("the program is gone", || {
+        rustix::process::test_kill_process(child).is_err()
+    });
+    assert!(!folder.path().join("report").exists());
+}
+
 /// The rest of its life it would sit there, stopped by the system.
 #[test]
 fn a_quiet_program_that_asks_is_stopped() {

@@ -20,6 +20,7 @@ CRATES: dict[str, tuple[int, set[str], set[str]]] = {
     "gwz-git-url": (400, set(), set()),
     "gwz-connect": (500, {"gwz-git-url"}, set()),
     "gwz-process": (1000, {"gwz-connect"}, {"cfg-if", "libc", "rustix", "windows-sys"}),
+    "gwz-credentials": (1500, {"gwz-connect", "gwz-process"}, {"cfg-if"}),
 }
 FORBIDDEN = "gwz-core"
 PROCESS_OWNER = "gwz-process"

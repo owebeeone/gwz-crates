@@ -22,10 +22,12 @@ pub enum ProcessError {
     /// The call was cancelled or ran out of time, and the program was stopped.
     Stopped(Failure),
     /// The program did what it may not do here, and was stopped: it wrote more
-    /// than the caller allows, or asked the user where there is no terminal.
-    /// The text says which. It is not a [`Failure`], for the kinds of that are
-    /// about the other side of a call.
+    /// than the caller allows, for one. The text says what. It is not a
+    /// [`Failure`], for the kinds of that are about the other side of a call.
     Limit(String),
+    /// The program was stopped because it asked the user something on a terminal
+    /// that it was not given. The text says so.
+    NoTerminal(String),
 }
 
 impl fmt::Display for ProcessError {
@@ -35,7 +37,7 @@ impl fmt::Display for ProcessError {
                 write!(f, "could not start {program}: {source}")
             }
             Self::Stopped(failure) => failure.fmt(f),
-            Self::Limit(text) => f.write_str(text),
+            Self::Limit(text) | Self::NoTerminal(text) => f.write_str(text),
         }
     }
 }
@@ -45,7 +47,7 @@ impl Error for ProcessError {
         match self {
             Self::NotStarted { source, .. } => Some(source),
             Self::Stopped(failure) => failure.source(),
-            Self::Limit(_) => None,
+            Self::Limit(_) | Self::NoTerminal(_) => None,
         }
     }
 }
@@ -65,8 +67,8 @@ impl Task<'_> {
         }
     }
 
-    pub(crate) fn limit(&self, reason: &str) -> ProcessError {
-        ProcessError::Limit(format!("{} was stopped: {reason}", self.program))
+    pub(crate) fn fail(&self, kind: fn(String) -> ProcessError, reason: &str) -> ProcessError {
+        kind(format!("{} was stopped: {reason}", self.program))
     }
 
     /// Fails if the call has been cancelled or its time is up.

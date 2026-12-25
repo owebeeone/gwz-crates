@@ -1,0 +1,19 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-credentials: a user name and password from Git's credential helpers.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+# Its third-party deps come from @gwz_core_crates, the hub of gwz-core, which it is linked with.
+rust_library(
+    name = "gwz_credentials",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "//gwz-crates/crates/gwz-connect:gwz_connect",
+        "//gwz-crates/crates/gwz-process:gwz_process",
+        "@gwz_core_crates//:cfg-if",
+    ],
+    visibility = ["//visibility:public"],
+)

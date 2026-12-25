@@ -81,8 +81,8 @@ impl Program {
     /// and output. More than `limit` bytes on either stream stop the program.
     ///
     /// If it does ask the terminal something, it is stopped with
-    /// [`ProcessError::Limit`], or on Windows,
-    /// where the console is shared, it gets its answer.
+    /// [`ProcessError::NoTerminal`], or on Windows, where the console is shared,
+    /// it gets its answer.
     ///
     /// The output returned may hold a credential, and its `Debug` form shows it.
     pub fn run(self, call: &CallContext, limit: usize) -> Result<Output, ProcessError> {
@@ -97,7 +97,7 @@ impl Program {
     /// The terminal's modes are put back afterwards. Without a terminal this is
     /// [`run`](Self::run). When gwz is not in the terminal's foreground, a
     /// program that reads from it, its standard input included, is stopped with
-    /// [`ProcessError::Limit`].
+    /// [`ProcessError::NoTerminal`].
     ///
     /// If Ctrl-C reaches the program, `call` is cancelled. When the program
     /// succeeds all the same, its output is returned and `call` is left

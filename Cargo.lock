@@ -29,6 +29,15 @@ name = "gwz-connect"
 version = "0.1.0"
 
 [[package]]
+name = "gwz-credentials"
+version = "0.1.0"
+dependencies = [
+ "cfg-if",
+ "gwz-connect",
+ "gwz-process",
+]
+
+[[package]]
 name = "gwz-git-url"
 version = "0.1.0"
 
