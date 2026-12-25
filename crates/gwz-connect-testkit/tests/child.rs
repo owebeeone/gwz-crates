@@ -37,11 +37,12 @@ const SERVICES: [Service; 4] = [
     Service::ReceivePackList,
     Service::ReceivePack,
 ];
-const IDENTITIES: [Option<IdentityKind>; 4] = [
+const IDENTITIES: [Option<IdentityKind>; 5] = [
     None,
     Some(IdentityKind::Agent),
     Some(IdentityKind::KeyFile),
     Some(IdentityKind::Password),
+    Some(IdentityKind::Helper),
 ];
 // The first byte of a message to the child.
 const OPEN: u8 = 0;

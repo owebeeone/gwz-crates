@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::digest::{Context, SHA256};
 use base64ct::{Base64, Encoding};
 use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind};
-use gwz_credentials::{AgentError, HelperError, Identities, Identity, KeyFile, fill};
+use gwz_credentials::{AgentError, HelperError, Identities, Identity, KeyFile, fill, is_certain};
 use gwz_pool::Key;
 use gwz_process::Program;
 use russh::client::{self, AuthResult};
@@ -348,13 +348,10 @@ impl Session {
         let Some(git) = &settings.git else {
             return Err(tried.refusal(Some(only.to_owned())));
         };
-        let host = match to.host.contains(':') {
-            true => format!("[{}]", to.host),
-            false => to.host.clone(),
-        };
-        let address = match to.port {
-            PORT => format!("ssh://{host}"),
-            port => format!("ssh://{host}:{port}"),
+        let Some(address) = asking(to) else {
+            let text = "the host cannot be told for certain from the address, so no Git \
+                        credential helper is asked";
+            return Err(tried.refusal(Some(format!("{only}, and {text}"))));
         };
         let call = context.with_deadline(Instant::now() + HELPER_LIMIT);
         let answer = fill(&call, Program::new(git), &address, Some(user));
@@ -368,7 +365,7 @@ impl Session {
         })?;
         let (handle, offered) = (&mut self.handle, &mut self.spent.identity);
         // Whatever user name it answers, the one of the address signs in.
-        *offered = Some(IdentityKind::Password);
+        *offered = Some(IdentityKind::Helper);
         let stall = Stall::new(self.limits.sign_in(), SERVER_LATE);
         self.engine.run(context, &stall, async {
             let password = answer.password.expose();
@@ -384,6 +381,19 @@ impl Session {
             }
         })?
     }
+}
+
+/// What to ask a credential helper about for the server `to`. Nothing if a helper could
+/// read the host as another one: its answer would go to the wrong server.
+fn asking(to: &Key) -> Option<String> {
+    let host = match to.host.contains(':') {
+        true => format!("[{}]", to.host),
+        false => to.host.clone(),
+    };
+    is_certain(&to.host).then(|| match to.port {
+        PORT => format!("ssh://{host}"),
+        port => format!("ssh://{host}:{port}"),
+    })
 }
 
 /// Offers the password if the server takes any. Gives what else the server takes, if
@@ -438,5 +448,11 @@ async fn with_key(
             let answer = handle.authenticate_certificate_with(user, certificate, hash, signer);
             answer.await
         }
+    }
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(test)] {
+        mod tests;
     }
 }

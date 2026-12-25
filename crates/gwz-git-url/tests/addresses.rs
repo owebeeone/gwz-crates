@@ -245,6 +245,27 @@ fn shared_list() {
             "File path=/C:/r name=r",
             "File path=C:/r written=/C:/r name=r",
         ),
+        // As people write a drive: the host ends at a backslash on Windows too.
+        (
+            "file://E:\\folder\\repo",
+            "File",
+            "File path=E:\\folder\\repo written=\\folder\\repo name=repo",
+        ),
+        (
+            "file://E:/folder\\repo.git",
+            "File path=/folder\\repo.git name=repo",
+            "File path=E:/folder\\repo.git written=/folder\\repo.git name=repo",
+        ),
+        (
+            "file:///E:\\folder\\repo",
+            "File path=/E:\\folder\\repo name=repo",
+            "File path=E:\\folder\\repo written=/E:\\folder\\repo name=repo",
+        ),
+        (
+            "file://h.invalid\\share\\r",
+            "File",
+            "File path=//h.invalid\\share\\r written=\\share\\r name=r",
+        ),
         ("FILE:///srv/r", "Unsupported FILE", ""),
         ("file:/srv/r", "Scp host=file path=/srv/r name=r", ""),
         ("file:r", "Scp host=file path=r name=r", ""),
@@ -302,10 +323,10 @@ fn shared_list() {
             "Ssh host=h.invalid path=/%zz name=%zz",
             "",
         ),
-        ("dir\\a:b", "Scp host=dir\\a path=b name=b", ""),
+        ("dir\\a:b", "Invalid BadHost", ""),
         (
             "\\\\?\\C:\\r",
-            "Scp host=\\\\?\\c path=\\r name=r",
+            "Invalid BadHost",
             "Local path=\\\\?\\C:\\r name=r",
         ),
         ("", "Invalid Empty", ""),
@@ -363,6 +384,29 @@ fn shared_list() {
         ("ssh://h.invalid%2Fx/r", "Invalid BadHost", ""),
         ("ssh://u%40h.invalid/r", "Invalid BadHost", ""),
         ("ssh://h.invalid%3A22/r", "Invalid BadHost", ""),
+        // Another program could take only the start of these for the host.
+        ("ssh://github.com#.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com?.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com%23.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com%3f.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com%5c.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com%20.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com%252f.h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://github.com:1:2/r", "Invalid BadHost", ""),
+        ("me@github.com#.h.invalid:r", "Invalid BadHost", ""),
+        ("[me@github.com?.h.invalid:22]:r", "Invalid BadHost", ""),
+        (
+            "[me:pw@github.com/.h.invalid:22]:r",
+            "Invalid BadHost password",
+            "Invalid BadHost password",
+        ),
+        ("git://github.com#.h.invalid/r", "Invalid BadHost", ""),
+        // In a user name they end nothing.
+        (
+            "ssh://a#b?c@h.invalid/r",
+            "Ssh host=h.invalid path=/r name=r",
+            "",
+        ),
         ("ssh://%2DoProxyCommand=x/r", "Invalid BadHost", ""),
         ("ssh://%2Dx@h.invalid/r", "Invalid BadHost", ""),
         // A password may hold any character, a user name and a host may not.

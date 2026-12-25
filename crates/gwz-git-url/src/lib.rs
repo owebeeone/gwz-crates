@@ -288,7 +288,12 @@ fn read_url(
     } else {
         rest
     };
-    let ends: &[char] = if web { &['/', '?', '#'] } else { &['/'] };
+    let ends: &[char] = match kind {
+        _ if web => &['/', '?', '#'],
+        // `file://C:\dir` names a path there.
+        Kind::File if platform == Platform::Windows => &['/', '\\'],
+        _ => &['/'],
+    };
     let (authority, written) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
     address.written = written.to_owned();
     if web {
@@ -344,12 +349,11 @@ fn set_server(
         text => Ok(text),
     };
     let (name, password, decoded) = (part(name)?, decode(password)?, part(host)?);
-    let delimiters = |text: &str| text.matches(['/', '@', ':', '[', ']']).count();
     // A leading dash would be read as an option by an SSH program.
-    if name.starts_with('-') || decoded.starts_with('-') || delimiters(&decoded) > delimiters(host)
-    {
+    if name.starts_with('-') || decoded.starts_with('-') {
         return Err(Problem::BadHost);
     }
+    check_host(&decoded, host.contains(':'))?;
     let filled = |text: String| Some(text).filter(|text| !text.is_empty());
     (address.user, address.password) = (filled(name), filled(password));
     set_host(&decoded, port, address)
@@ -373,23 +377,27 @@ fn set_web_server(authority: &str, address: &mut Address) -> Result<(), Problem>
         None => server.split_once(':').unwrap_or((server, "")),
     };
     let host = decode(host)?;
-    // Brackets hold an IPv6 address and perhaps a zone; `name` is the free text.
+    check_host(&host, ipv6)?;
+    set_host(&host, port, address)
+}
+
+/// Refuses a host that another program could read as another one, because it holds a
+/// sign that ends a host. An IPv6 address may have a zone.
+fn check_host(host: &str, ipv6: bool) -> Result<(), Problem> {
     let name = match ipv6 {
-        false => host.as_str(),
+        false => host,
         true => {
-            let (ip, zone) = host.split_once('%').unwrap_or((&host, ""));
+            let (ip, zone) = host.split_once('%').unwrap_or((host, ""));
             ip.parse::<Ipv6Addr>().map_err(|_| Problem::BadHost)?;
             zone
         }
     };
     let delimiter = |c| "/\\@:?#[]%".contains(c);
-    if name
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || delimiter(c))
-    {
-        return Err(Problem::BadHost);
+    let unusable = |c: char| c.is_whitespace() || c.is_control() || delimiter(c);
+    match name.contains(unusable) {
+        true => Err(Problem::BadHost),
+        false => Ok(()),
     }
-    set_host(&host, port, address)
 }
 
 /// Stores a non-empty host and, when one is written, a decimal port.

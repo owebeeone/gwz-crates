@@ -52,8 +52,10 @@ pub enum IdentityKind {
     Agent,
     /// A key file.
     KeyFile,
-    /// A password.
+    /// A password in the address.
     Password,
+    /// A password from a credential helper.
+    Helper,
 }
 
 /// What one exchange did, for people and for measuring. It has no room for an

@@ -385,7 +385,7 @@ fn a_server_that_takes_only_passwords_gets_the_one_of_the_credential_helper() {
         let port = keyless(&far);
         let connector = with(&far, right);
         let report = serve(&connector, &address(port, "/r"), None).unwrap();
-        assert_eq!(report.identity, Some(IdentityKind::Password));
+        assert_eq!(report.identity, Some(IdentityKind::Helper));
         let question = format!("credential fill url=ssh://{HOST}:{port} username=me \n");
         assert_eq!(far.questions(), question);
         assert_eq!(sent(&far), ["p@ss:word"]);
@@ -504,6 +504,8 @@ fn an_address_that_cannot_be_used_is_refused_with_the_reason() {
         ("ssh://m%0Ae:pw@h.invalid/r", Problem::ControlCharacter),
         ("ssh://me:%ff@h.invalid/r", Problem::BadEncoding),
         ("me@-h.invalid:r", Problem::BadHost),
+        ("ssh://github.com#.localhost/r", Problem::BadHost),
+        ("[me@github.com?.localhost:22]:r", Problem::BadHost),
     ] {
         let address = parse(text, Platform::Unix);
         assert_eq!(

@@ -20,6 +20,7 @@ rust_library(
         "@gwz_core_crates//:cfg-if",
         "@gwz_core_crates//:russh",
         "@gwz_core_crates//:tokio",
+        "@gwz_core_crates//:url",
     ] + select({
         "@platforms//os:windows": ["@gwz_core_crates//:pageant"],
         "//conditions:default": [],

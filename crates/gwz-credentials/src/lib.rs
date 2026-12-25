@@ -17,6 +17,7 @@ mod trace;
 use gwz_connect::{CallContext, FailureKind};
 use gwz_process::{ProcessError, Program};
 
+pub use address::is_certain;
 pub use error::HelperError;
 pub use secret::{Answer, Secret};
 

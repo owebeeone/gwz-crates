@@ -307,11 +307,21 @@ fn a_hostile_address_starts_nothing() {
         "https://example.com%2f.evil.test/x",
         "https://example.com .evil.test/x",
         "https:///x",
+        // The host that Git reads is only the start of the one written.
+        "ssh://example.com?.evil.test/x",
+        "ssh://example.com#.evil.test:22",
+        "ssh://example.com:22#.evil.test",
+        "ssh://example.com:22.evil.test/x",
+        "ssh://example.com:22:33/x",
+        "ssh://[example.com]/x",
+        "ssh://[::1].evil.test/x",
+        // Its letters stand for the plain name.
+        "https://\u{ff45}xample.com/x",
         "example.com:x.git",
     ];
     for address in addresses {
-        let error = home.fill(address, None).unwrap_err();
-        assert!(matches!(error, HelperError::BadAddress(_)), "{address:?}");
+        let refused = matches!(home.fill(address, None), Err(HelperError::BadAddress(_)));
+        assert!(refused, "{address:?}");
     }
     let error = home.fill(ADDRESS, Some("a\nhost=evil.test")).unwrap_err();
     assert!(matches!(error, HelperError::BadAddress(_)), "{error:?}");
