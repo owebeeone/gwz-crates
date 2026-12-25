@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = "https://index.crates.io"
@@ -86,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             missing.append(name)
             continue
         here = Path(metadata["target_directory"]) / "package" / f"{name}-{version}.crate"
-        there = fetch(f"{args.downloads}/{name}/{name}-{version}.crate")
+        there = fetch(f"{args.downloads}/{name}/{name}-{quote(version)}.crate")
         if there is None or source(here.read_bytes()) != source(there):
             changed.append(name)
     for name, version in crates.items():
