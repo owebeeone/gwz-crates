@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+include.workspace = true
 
 [dependencies]
 gwz-git-url = { version = "0.1.0", path = "../gwz-git-url" }

@@ -8,6 +8,9 @@ edition = "2024"
 rust-version = "1.95"
 license = "GPL-2.0-only"
 repository = "https://github.com/owebeeone/gwz-crates"
+readme = "README.md"
+# What crates.io gets. The tests stay here: they hold throw-away keys.
+include = ["/src/**"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

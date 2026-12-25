@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+include.workspace = true
 
 [features]
 # The SSH agent and key files. It brings the SSH library with it, which gwz-ssh

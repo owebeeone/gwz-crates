@@ -43,4 +43,5 @@ thread-locals, process starts only in `gwz-process`, the `cfg` rule, and copied
 functions. To also look for copies of these crates' functions elsewhere, name
 the paths: `python3 scripts/check.py ../gwz-core`.
 
-`.github/workflows/publish.yml` publishes one crate, by hand.
+`.github/workflows/publish.yml` publishes what crates.io does not have yet; it is started by hand.
+A crate that changes after it was published needs a new version, here and where it is required.
