@@ -5,12 +5,22 @@ use std::path::{Path, PathBuf};
 
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
+use russh::keys::key::parse_public_key;
 use russh::keys::{Error as LibraryError, HashAlg};
 use russh::{SendError, Signer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::Identity;
 
-type Client = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+type Line = Box<dyn AgentStream + Send + Unpin>;
+
+/// Asks for the keys, with the length of the question before it.
+const LIST: [u8; 5] = [0, 0, 0, 1, 11];
+/// The first byte of the answer.
+const KEYS: u8 = 12;
+const FAILURE: u8 = 5;
+/// The longest answer to read, as for the SSH library and the agent of OpenSSH.
+const LONGEST: usize = 256 * 1024;
 
 /// Where to look for the SSH agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,29 +40,80 @@ pub enum AgentPlace {
 /// as long as the agent or the person it asks does. Dropping one ends the wait at
 /// once, whatever the agent does. The conversation is then over, since a late
 /// answer would be taken for that to the next question: drop the agent too.
-pub(crate) struct Agent(Client);
+pub(crate) struct Agent(AgentClient<Line>);
+
+/// What an agent holds.
+pub(crate) struct Held {
+    /// The keys and certificates, in its order.
+    pub(crate) identities: Vec<Identity>,
+    /// How many more there are, which the SSH library cannot use.
+    pub(crate) unusable: usize,
+}
 
 impl Agent {
-    /// Connects to the agent at `place`.
-    pub(crate) async fn reach(place: &AgentPlace) -> Result<Self, AgentError> {
-        match place {
+    /// Connects to the agent at `place` and asks what it holds.
+    pub(crate) async fn reach(place: &AgentPlace) -> Result<(Self, Held), AgentError> {
+        let mut line = match place {
             AgentPlace::Usual(named) => {
                 let named = named.as_deref().filter(|name| !name.as_os_str().is_empty());
-                usual(named).await.map(Self)
+                usual(named).await?
             }
-            AgentPlace::Only(place) => open(place).await.map(Self),
+            AgentPlace::Only(place) => open(place).await?,
+        };
+        let held = list(&mut line).await?;
+        Ok((Self(AgentClient::connect(line)), held))
+    }
+}
+
+/// Not with the library, for which one key that it cannot read, or whose comment is
+/// not UTF-8, spoils the whole answer.
+async fn list(line: &mut Line) -> Result<Held, AgentError> {
+    let broken = |_| AgentError::BadAnswer;
+    line.write_all(&LIST).await.map_err(broken)?;
+    line.flush().await.map_err(broken)?;
+    let length = line.read_u32().await.map_err(broken)? as usize;
+    if length > LONGEST {
+        return Err(AgentError::BadAnswer);
+    }
+    let mut answer = vec![0; length];
+    line.read_exact(&mut answer).await.map_err(broken)?;
+    let mut held = Held {
+        identities: Vec::new(),
+        unusable: 0,
+    };
+    let mut rest = match answer.split_first() {
+        Some((&KEYS, rest)) => rest,
+        // It lists nothing, as when it is locked.
+        Some((&FAILURE, _)) => return Ok(held),
+        _ => return Err(AgentError::BadAnswer),
+    };
+    for _ in 0..number(&mut rest)? {
+        let key = parse_public_key(field(&mut rest)?);
+        let _comment = field(&mut rest)?;
+        match key {
+            Ok(key) => held.identities.push(match key.key_data().certificate() {
+                Some(certificate) => certificate.clone().into(),
+                None => key.into(),
+            }),
+            Err(_) => held.unusable += 1,
         }
     }
+    Ok(held)
+}
 
-    /// The keys and certificates that it offers, in its order.
-    pub(crate) async fn identities(&mut self) -> Result<Vec<Identity>, AgentError> {
-        let identities = self.0.request_identities().await?;
-        let identities = identities.into_iter().map(|identity| match identity {
-            AgentIdentity::PublicKey { key, .. } => key.into(),
-            AgentIdentity::Certificate { certificate, .. } => certificate.into(),
-        });
-        Ok(identities.collect())
-    }
+/// Takes a number from the start of `rest`.
+fn number(rest: &mut &[u8]) -> Result<u32, AgentError> {
+    let (number, after) = rest.split_first_chunk().ok_or(AgentError::BadAnswer)?;
+    *rest = after;
+    Ok(u32::from_be_bytes(*number))
+}
+
+/// Takes a length and as many bytes from the start of `rest`.
+fn field<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], AgentError> {
+    let length = number(rest)? as usize;
+    let (field, after) = rest.split_at_checked(length).ok_or(AgentError::BadAnswer)?;
+    *rest = after;
+    Ok(field)
 }
 
 /// Signs what the SSH library puts together for a sign-in: the session, the user
@@ -83,14 +144,14 @@ cfg_if::cfg_if! {
         const NOT_REACHED: &str = "no SSH agent answers; start Pageant or the service OpenSSH \
                                    Authentication Agent, or check SSH_AUTH_SOCK";
 
-        async fn usual(named: Option<&Path>) -> Result<Client, AgentError> {
+        async fn usual(named: Option<&Path>) -> Result<Line, AgentError> {
             if pageant::wmmessage::is_pageant_running() {
                 return pageant();
             }
             open(named.unwrap_or(Path::new(r"\\.\pipe\openssh-ssh-agent"))).await
         }
 
-        async fn open(place: &Path) -> Result<Client, AgentError> {
+        async fn open(place: &Path) -> Result<Line, AgentError> {
             // A socket of Git Bash or Cygwin is a file here: it would open, and never answer.
             let place = place.to_string_lossy().replace('/', "\\");
             let pipe = r"\\.\pipe\";
@@ -102,13 +163,13 @@ cfg_if::cfg_if! {
                 return Err(AgentError::NoPipe);
             }
             let agent = AgentClient::connect_named_pipe(&place).await;
-            agent.map(AgentClient::dynamic).map_err(not_reached)
+            agent.map(AgentClient::into_inner).map_err(not_reached)
         }
 
         /// Pageant, on a thread of its own: an older one is asked with a window
         /// message, and the thread that sends it is held until there is an answer.
         /// That thread alone can stay behind if the conversation is dropped.
-        fn pageant() -> Result<Client, AgentError> {
+        fn pageant() -> Result<Line, AgentError> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
             let runtime = runtime.map_err(AgentError::NotReached)?;
             let (ours, theirs) = duplex(1 << 14);
@@ -127,18 +188,18 @@ cfg_if::cfg_if! {
             let thread = std::thread::Builder::new().name("gwz-pageant".into());
             let thread = thread.spawn(move || runtime.block_on(talk));
             thread.map_err(AgentError::NotReached)?;
-            Ok(AgentClient::connect(ours).dynamic())
+            Ok(Box::new(ours))
         }
     } else {
         const NOT_REACHED: &str = "no SSH agent answers; start one, or check SSH_AUTH_SOCK";
 
-        async fn usual(named: Option<&Path>) -> Result<Client, AgentError> {
+        async fn usual(named: Option<&Path>) -> Result<Line, AgentError> {
             open(named.ok_or(AgentError::NotSet)?).await
         }
 
-        async fn open(place: &Path) -> Result<Client, AgentError> {
+        async fn open(place: &Path) -> Result<Line, AgentError> {
             let agent = AgentClient::connect_uds(place).await;
-            agent.map(AgentClient::dynamic).map_err(not_reached)
+            agent.map(AgentClient::into_inner).map_err(not_reached)
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::time::Instant;
 
 use gwz_connect::Report;
 
@@ -18,6 +19,7 @@ pub struct Lease<O: Opener> {
     place: u64,
     connection: Option<O::Connection>,
     report: Report,
+    lent: Instant,
 }
 
 impl<O: Opener> Lease<O> {
@@ -26,12 +28,14 @@ impl<O: Opener> Lease<O> {
         place: u64,
         connection: O::Connection,
         report: Report,
+        lent: Instant,
     ) -> Self {
         Self {
             shared: Arc::clone(shared),
             place,
             connection: Some(connection),
             report,
+            lent,
         }
     }
 
@@ -48,6 +52,14 @@ impl<O: Opener> Lease<O> {
     pub fn finishing(&self) {
         self.shared
             .change(|book, now| book.finishing(self.place, now));
+    }
+
+    /// Closes the connection, which has died without a word from the server, as when a
+    /// router forgets it. Those to the same server that were idle when it was lent
+    /// are closed too: each would cost its borrower the same wait.
+    pub fn died(self) {
+        self.shared
+            .change(|book, _| book.died(self.place, self.lent));
     }
 
     /// Returns the connection, for others to use. Only for one with nothing

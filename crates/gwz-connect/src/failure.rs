@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fmt;
+use std::io;
 
 use crate::Report;
 
@@ -29,6 +30,24 @@ pub enum FailureKind {
     /// There was no room for the call: a limit on this machine stopped it, or
     /// the server refused it because of load. It can be tried again later.
     Busy,
+}
+
+const NO_FILES: &str = "the system lets GWZ open no more files and connections; raise that limit, as \
+                        with ulimit -n, or use fewer connections at a time, with --max-per-host";
+
+/// Whether a limit on open files is the reason for `error`.
+fn out_of_files(error: &(dyn Error + 'static)) -> bool {
+    // ERROR_TOO_MANY_OPEN_FILES and WSAEMFILE, else ENFILE and EMFILE.
+    let codes = if cfg!(windows) { [4, 10024] } else { [23, 24] };
+    let mut next = Some(error);
+    while let Some(error) = next {
+        let code = error.downcast_ref().and_then(io::Error::raw_os_error);
+        if code.is_some_and(|code| codes.contains(&code)) {
+            return true;
+        }
+        next = error.source();
+    }
+    false
 }
 
 /// The most characters to show of what a server said.
@@ -63,11 +82,19 @@ impl Failure {
     }
 
     /// The same failure with `source` as the error underneath.
+    ///
+    /// If that is, or has below it, the system's refusal to open another file or
+    /// socket, the failure becomes [`FailureKind::Busy`] and says so: whatever was
+    /// tried would otherwise get the blame for a limit on this machine.
     pub fn with_source(
         mut self,
         source: impl Into<Box<dyn Error + Send + Sync + 'static>>,
     ) -> Self {
-        self.source = Some(source.into());
+        let source = source.into();
+        if out_of_files(&*source) {
+            (self.kind, self.text) = (FailureKind::Busy, NO_FILES.to_owned());
+        }
+        self.source = Some(source);
         self
     }
 
@@ -78,7 +105,9 @@ impl Failure {
     /// repeat a part of the address, but never give it anything that was not sent.
     pub fn with_server_words(mut self, words: &[u8]) -> Self {
         let steers = |c: char| {
-            let hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+            let hidden = matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}');
             c.is_control() || hidden
         };
         let words = String::from_utf8_lossy(words).replace(steers, " ");

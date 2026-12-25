@@ -272,13 +272,11 @@ fn l14_idle_and_old_connections_are_closed() {
     let mut world = World::new();
     let git = key("host", "a");
     let first = world.take(&git, 8);
-    assert_eq!(world.tend(), secs(60));
     world.pass(secs(100));
     world.cleans(first);
-    assert_eq!(world.tend(), secs(60), "counted from its return");
     world.pass(secs(59));
-    assert_eq!(world.tend(), secs(1));
-    assert!(world.closing().is_empty());
+    world.tend();
+    assert!(world.closing().is_empty(), "counted from its return");
     world.pass(secs(1));
     world.tend();
     assert_eq!(world.closing(), [1]);
@@ -293,7 +291,8 @@ fn l14_idle_and_old_connections_are_closed() {
     }
     world.pass(secs(49));
     world.cleans(user);
-    assert_eq!(world.tend(), secs(1), "599 s old");
+    world.tend();
+    assert_eq!(world.closing(), [1], "599 s old");
     let user = world.borrow(&git, 8);
     world.pass(secs(1000));
     world.tend();
@@ -324,6 +323,32 @@ fn l14_the_connection_used_last_is_lent_first_so_that_the_others_can_go() {
     world.cleans(first);
     let next = world.borrow(&git, 8);
     assert_eq!(world.doing(next), Doing::Has(1));
+}
+
+/// A network that changed is noticed once, and not again for each connection.
+#[test]
+fn l14_connections_that_were_idle_beside_a_dead_one_are_not_lent() {
+    let mut world = World::new();
+    let git = key("host", "a");
+    let others = [key("other", "a"), key("host", "b")];
+    let idle: Vec<_> = (0..4).map(|_| world.take(&git, 8)).collect();
+    let [other, same_server] = others.map(|key| world.take(&key, 8));
+    let later = world.take(&git, 8);
+    let used = world.take(&git, 8);
+    for user in [idle, vec![other, same_server]].concat() {
+        world.cleans(user);
+    }
+    world.pass(secs(1));
+    let unlucky = world.borrow(&git, 8);
+    assert_eq!(world.doing(unlucky), Doing::Has(4));
+    world.pass(secs(3));
+    // The server answered on this one meanwhile.
+    world.cleans(later);
+    world.died(unlucky);
+    assert_eq!(world.closing(), [1, 2, 3, 4, 6], "of that server, and old");
+    let next = world.borrow(&git, 8);
+    assert_eq!(world.doing(next), Doing::Has(7));
+    assert_eq!(world.doing(used), Doing::Has(8));
 }
 
 /// L14a: one limit for a host and user, whatever the port.
@@ -424,6 +449,8 @@ fn l14a_a_host_that_nobody_can_sign_in_to_is_down_after_two_retests() {
     for borrower in &all {
         assert_eq!(world.doing(*borrower), Doing::Failed(FailureKind::Busy));
     }
+    let said = world.hub.lock().failures[&all[1]].to_string();
+    assert_eq!(said, "the test says so, also when it was tried again");
 }
 
 /// The limit is for the host and user, so what is open on another port counts.

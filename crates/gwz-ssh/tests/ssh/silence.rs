@@ -194,3 +194,24 @@ fn a_push_is_done_when_the_hooks_are() {
         assert!(spent < hook, "{spent:?}");
     });
 }
+
+/// Without a limit for a silence, the connection itself tells that the server is gone.
+#[test]
+fn a_server_without_a_sign_of_life_has_lost_the_connection() {
+    let far = Far::new("lifeless", Mood::Signs, |_, _| Vec::new());
+    let connector = Ssh::new(Settings {
+        limits: Limits {
+            silence: None,
+            life: SILENCE / 8,
+            ..Limits::default()
+        },
+        ..far.settings()
+    });
+    for at in [At::Channel, At::Exec] {
+        let started = Instant::now();
+        let failure = fails(&connector, &address(far.stops(at, Act::Hang), "/r"));
+        assert_eq!(failure.kind(), FailureKind::ConnectionLost, "{failure}");
+        assert!(failure.to_string().contains("no sign of life"), "{failure}");
+        assert!(started.elapsed() < SILENCE * 5);
+    }
+}

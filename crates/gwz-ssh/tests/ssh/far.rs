@@ -88,6 +88,8 @@ pub struct Conduct {
     pub keys: usize,
     /// The password that it takes. Without one it takes no passwords.
     pub password: Option<&'static str>,
+    /// It takes nothing but that.
+    pub keyless: bool,
     /// Time before each answer in the sign-in.
     pub slow: Duration,
     /// Time before it takes what has come of a request, which is as much as its window,
@@ -110,6 +112,7 @@ impl Conduct {
             takes: None,
             keys: 1,
             password: None,
+            keyless: false,
             slow: Duration::ZERO,
             drip: Duration::ZERO,
         }
@@ -190,6 +193,7 @@ impl Far {
         Settings {
             home: self.folder.clone(),
             agent: AgentPlace::Only(self.agent.place.clone()),
+            git: None,
             limits: Limits {
                 silence: None,
                 ..Limits::default()
@@ -213,6 +217,34 @@ impl Far {
         };
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    /// Puts a `git` into the home that has this answer to `credential fill`, or none.
+    pub fn git(&self, reply: Option<&str>) -> PathBuf {
+        let mut from = std::env::current_exe().unwrap();
+        from.pop();
+        from.pop();
+        from.push("examples");
+        from.push(format!("git-stand-in{}", std::env::consts::EXE_SUFFIX));
+        let git = self.folder.join("git.exe");
+        // macOS starts no program whose file was written over.
+        let _ = std::fs::remove_file(&git);
+        std::fs::copy(from, &git).unwrap();
+        let _ = std::fs::remove_file(self.folder.join("git.reply"));
+        if let Some(reply) = reply {
+            std::fs::write(self.folder.join("git.reply"), reply).unwrap();
+        }
+        git
+    }
+
+    /// What that `git` was asked since the last look.
+    pub fn questions(&self) -> String {
+        let log = self.folder.join("git.log");
+        let questions = std::fs::read_to_string(&log).unwrap_or_default();
+        if questions.ends_with('\n') {
+            std::fs::remove_file(log).unwrap();
+        }
+        questions
     }
 
     pub fn connector(&self) -> Ssh {
@@ -388,7 +420,9 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
     config.server_id = SshId::Standard(conduct.name.into());
     config.preferred = conduct.knows.take().unwrap_or_default();
     config.methods = MethodSet::empty();
-    config.methods.push(MethodKind::PublicKey);
+    if !conduct.keyless {
+        config.methods.push(MethodKind::PublicKey);
+    }
     if conduct.password.is_some() {
         config.methods.push(MethodKind::Password);
     }
@@ -518,7 +552,7 @@ impl Handler for Guest {
         let offered = offer.public_key.public_key_base64();
         let taken = self.conduct.takes.as_ref();
         let known = |taken: &Vec<u8>| taken.iter().any(|key| public(*key).ends_with(&offered));
-        let known = taken.is_none_or(known);
+        let known = !self.conduct.keyless && taken.is_none_or(known);
         self.seen.offers.lock().unwrap().push(offered);
         Ok(match self.sign_in(user).await? {
             Auth::Accept if known => Auth::Accept,
@@ -530,6 +564,11 @@ impl Handler for Guest {
         self.seen.passwords.lock().unwrap().push(word.to_owned());
         Ok(match self.sign_in(user).await? {
             Auth::Accept if self.conduct.password == Some(word) => Auth::Accept,
+            // As `sshd` does: it may be tried again.
+            _ if self.conduct.keyless => Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+                partial_success: false,
+            },
             _ => Auth::reject(),
         })
     }

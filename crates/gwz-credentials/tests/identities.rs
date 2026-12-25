@@ -21,7 +21,7 @@ use russh::keys::ssh_key::private::{KeypairData, SkEd25519};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, PublicKeyOrCertificate};
 use russh::server::{Auth, Config, Handler, PublicKeyOffer, VerifiedPublicKey, run_stream};
 use russh::{Error, client};
-use stand_in::{Held, Mood, key, start};
+use stand_in::{Held, Mood, blob, key, odd_keys, start};
 
 const PASSPHRASE: &str = "not told";
 
@@ -496,4 +496,60 @@ async fn a_chosen_identity_is_the_only_one() {
         ),
         "{error:?}"
     );
+}
+
+/// The library gives up the whole list for one of these.
+#[tokio::test]
+async fn a_key_that_cannot_be_used_does_not_spoil_the_others() {
+    let folder = Folder::new("odd");
+    let mine: Identity = key(1).public_key().clone().into();
+    let public = folder.write("mine.pub", key(1).public_key().to_openssh().unwrap());
+    let mut rows: Vec<_> = odd_keys().into_iter().map(Held::odd).collect();
+    // As `ssh-keygen -C` writes it in Latin-1.
+    rows.push(Held::from(key(2)).commented(b"Andr\xe9"));
+    let certificate = Held::certified(key(3), &certified(3));
+    rows.push(certificate.commented(b"\xff"));
+    for (number, odd) in rows.into_iter().enumerate() {
+        let readable = usize::from(number >= odd_keys().len());
+        let folder = Folder::new(&format!("odd-{number}"));
+        let held = vec![odd.clone(), Held::from(key(1)).commented(b"\xe9")];
+        let agent = start(&folder.0, held, Mood::Signs);
+        let place = AgentPlace::Only(agent.place);
+        let mut found = Identities::find(None, &place).await.unwrap();
+        assert_eq!(found.offers().len(), 1 + readable, "{number}");
+        assert_eq!(found.unusable(), 1 - readable, "{number}");
+        let taken = sign_in(&mut found, &mine, None).await.0;
+        assert_eq!(taken.as_ref(), Some(&mine), "{number}");
+
+        let chosen = folder.read(&public).unwrap();
+        let mut found = Identities::find(Some(&chosen), &place).await.unwrap();
+        let taken = sign_in(&mut found, &mine, None).await.0;
+        assert_eq!(taken.as_ref(), Some(&mine), "{number}, chosen");
+    }
+    let nothing = Folder::new("odd-only");
+    let held = odd_keys().into_iter().map(Held::odd).collect();
+    let agent = start(&nothing.0, held, Mood::Signs);
+    let place = AgentPlace::Only(agent.place);
+    let error = Identities::find(None, &place).await.unwrap_err();
+    assert!(matches!(error, IdentitiesError::NoUsableKeys), "{error:?}");
+    let chosen = folder.read(&public).unwrap();
+    let error = Identities::find(Some(&chosen), &place).await.unwrap_err();
+    assert!(matches!(error, IdentitiesError::NotInAgent), "{error:?}");
+}
+
+#[tokio::test]
+async fn the_kind_of_a_key_steers_no_terminal() {
+    let folder = Folder::new("steers");
+    let kinds = [
+        "k\x1b[31m@example.com",
+        "k\u{9b}31m@example.com",
+        "good@example.com",
+    ];
+    let held = kinds.map(|kind| Held::odd(blob(kind, &[b"key"])));
+    let agent = start(&folder.0, held.to_vec(), Mood::Signs);
+    let found = Identities::find(None, &AgentPlace::Only(agent.place)).await;
+    let found = found.unwrap();
+    let shown = format!("{found:?} {}", found.offers().last().unwrap());
+    assert!(!shown.contains(char::is_control), "{shown:?}");
+    assert!(shown.contains(" good@example.com SHA256:"), "{shown}");
 }

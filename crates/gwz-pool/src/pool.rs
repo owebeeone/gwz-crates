@@ -14,6 +14,8 @@ const LONG: Duration = Duration::from_secs(3600);
 
 /// Connections that are lent, one borrower at a time, and kept in between.
 ///
+/// What is idle for too long is closed when the pool is used next.
+///
 /// Dropping the pool closes what is idle, and everything that is lent when it
 /// comes back.
 pub struct Pool<O: Opener> {
@@ -120,7 +122,8 @@ impl<O: Opener> Pool<O> {
     /// `proof` is for the opener, and has to be what `key` says that it is.
     ///
     /// An idle connection may have been closed by the server meanwhile. Whoever
-    /// notices drops the lease and borrows again.
+    /// notices drops the lease and borrows again. If it only stays silent, he calls
+    /// [`Lease::died`] first, so that he does not get the next that is as dead.
     ///
     /// A failure carries a [`Report`] of the time spent waiting, how many
     /// connections were tried and what the opener reported of each.
@@ -156,17 +159,18 @@ impl<O: Opener> Pool<O> {
             let (place, idle) = match grant? {
                 Grant::Idle(place, connection) => (place, Some(connection)),
                 Grant::Open(place) => (place, None),
-                Grant::Down(kind) => {
-                    return Err(Failure::new(
-                        kind,
-                        "the host could not be reached, also when it was tried again",
-                    ));
+                Grant::Down(kind, said) => {
+                    let text = format!("{said}, also when it was tried again");
+                    return Err(Failure::new(kind, text));
                 }
             };
             spent.attempts += 1;
             let lease = |connection, reused| {
-                let spent = spent.clone();
-                Lease::new(shared, place, connection, Report { reused, ..spent })
+                let report = Report {
+                    reused,
+                    ..spent.clone()
+                };
+                Lease::new(shared, place, connection, report, shared.clock.now())
             };
             if let Some(connection) = idle {
                 return Ok(lease(connection, true));
@@ -197,7 +201,7 @@ impl<O: Opener> Pool<O> {
                 return Err(failure);
             }
             let again = shared.change(|book, now| {
-                let again = book.refused(place.id, failure.kind(), now);
+                let again = book.refused(place.id, &failure, now);
                 if again {
                     book.join(borrower, &key, limit);
                 }
@@ -208,14 +212,6 @@ impl<O: Opener> Pool<O> {
             }
             since = shared.clock.now();
         }
-    }
-
-    /// Closes the idle connections whose time has come, and says when to call
-    /// this again. The pool also does it whenever it is used, so only a program
-    /// that stays while nothing uses the pool needs to call this.
-    pub fn tend(&self) -> Instant {
-        self.shared.change(|_, _| ());
-        self.shared.lock().next_due(self.shared.clock.now())
     }
 }
 

@@ -349,6 +349,37 @@ fn shared_list() {
             "",
         ),
         ("GIT://h.invalid/r", "Git host=h.invalid path=/r name=r", ""),
+        // What is escaped belongs to its part, for SSH too: a host holds no delimiter.
+        (
+            "ssh://u:p%2Fw@h.invalid/r",
+            "Ssh host=h.invalid password path=/r name=r",
+            "",
+        ),
+        (
+            "ssh://u:p%40x%2F@h%2Einvalid:22/r",
+            "Ssh host=h.invalid port=22 password path=/r name=r",
+            "",
+        ),
+        ("ssh://h.invalid%2Fx/r", "Invalid BadHost", ""),
+        ("ssh://u%40h.invalid/r", "Invalid BadHost", ""),
+        ("ssh://h.invalid%3A22/r", "Invalid BadHost", ""),
+        ("ssh://%2DoProxyCommand=x/r", "Invalid BadHost", ""),
+        ("ssh://%2Dx@h.invalid/r", "Invalid BadHost", ""),
+        (
+            "ssh://u:a%0Ab@h.invalid/r",
+            "Invalid ControlCharacter password",
+            "",
+        ),
+        (
+            "ssh://u:%ff@h.invalid/r",
+            "Invalid BadEncoding password",
+            "",
+        ),
+        (
+            "ssh://[fe80::1%25eth0]:22/r",
+            "Ssh host=fe80::1%eth0 port=22 path=/r name=r",
+            "",
+        ),
         // A host never holds URL delimiters; brackets are for IPv6 only.
         ("https://h.invalid%2Fx/r", "Invalid BadHost", ""),
         ("https://h.invalid%40e/r", "Invalid BadHost", ""),
@@ -441,7 +472,6 @@ fn the_user_is_told_and_never_the_password() {
         ("ssh://h.invalid/r", None, false),
         ("ssh://@h.invalid/r", None, false),
         ("ssh://u:marker@h.invalid/r", Some("u"), true),
-        ("ssh://u%3Amarker@h.invalid/r", Some("u"), true),
         ("ssh://u:a@marker@h.invalid/r", Some("u"), true),
         ("ssh://u:mark%65r@h.invalid/r", Some("u"), true),
         ("ssh://:marker@h.invalid/r", None, true),
@@ -472,5 +502,48 @@ fn the_user_is_told_and_never_the_password() {
         assert_eq!(address.password(), expected, "{text}");
         let shown = format!("{address:?} {} {:?}", address.path(), address.host());
         assert!(!shown.contains("marker"), "{text}: {shown}");
+    }
+}
+
+/// As 1.0.22 has it: what is escaped is no delimiter.
+#[test]
+fn an_escaped_delimiter_is_a_part_of_the_user_name_or_password() {
+    for (text, user, password) in [
+        ("ssh://me:p%2Fw@h.invalid/r", "me", Some("p/w")),
+        ("ssh://me:p%40:w@h.invalid/r", "me", Some("p@:w")),
+        ("ssh://m%3Ae:pw@h.invalid/r", "m:e", Some("pw")),
+        ("ssh://m%3Ae@h.invalid/r", "m:e", None),
+        ("ssh://a%40b%2Fc:%5B@[::1]:22/r", "a@b/c", Some("[")),
+        ("ssh://[m%3Ae:p%2Fw@h.invalid:22]:/r", "m:e", Some("p/w")),
+        // This form has no escapes.
+        ("[me:p%2Fw@h.invalid]:r", "me", Some("p%2Fw")),
+    ] {
+        let address = parse(text, Platform::Unix);
+        assert_eq!(address.user(), Some(user), "{text}");
+        assert_eq!(address.password(), password, "{text}");
+    }
+}
+
+#[test]
+fn an_address_that_cannot_be_used_still_tells_that_it_is_for_ssh() {
+    for (text, ssh) in [
+        ("ssh://h.invalid/r", true),
+        ("me@h.invalid:r", true),
+        ("ssh://-x@h.invalid/r", true),
+        ("git+ssh://h.invalid/%ff", true),
+        ("ssh:///r", true),
+        ("[::1:r", true),
+        ("-x:r", true),
+        ("git://-x@h.invalid/r", false),
+        ("https://h.invalid:x/r", false),
+        ("ftp://h.invalid/r", false),
+        ("/a/b", false),
+        ("", false),
+    ] {
+        let address = parse(text, Platform::Unix);
+        assert_eq!(address.over_ssh(), ssh, "{text}");
+        let usable = matches!(address.kind(), Kind::Ssh | Kind::Scp);
+        let invalid = matches!(address.kind(), Kind::Invalid(_));
+        assert_eq!(usable || invalid && ssh, ssh, "{text}");
     }
 }

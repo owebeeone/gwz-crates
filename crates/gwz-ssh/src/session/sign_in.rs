@@ -1,22 +1,25 @@
-//! Signing in: with the password of the address, and then with one key after the other.
+//! Signing in: with the password of the address, then with one key after the other, and
+//! with the answer of a credential helper to a server that takes no key.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{Context, SHA256};
 use base64ct::{Base64, Encoding};
 use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind};
-use gwz_credentials::{AgentError, AgentPlace, Identities, KeyFile};
+use gwz_credentials::{AgentError, HelperError, Identities, Identity, KeyFile, fill};
+use gwz_pool::Key;
+use gwz_process::Program;
 use russh::client::{self, AuthResult};
 use russh::keys::HashAlg;
 use russh::keys::agent::AgentIdentity;
-use russh::{MethodKind, Signer};
+use russh::{MethodKind, MethodSet, Signer};
 use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::time::sleep;
 
 use super::{End, Server, Session, cause};
-use crate::Limits;
 use crate::engine::Stall;
+use crate::{Limits, PORT, Settings};
 
 const SERVER_LATE: &str =
     "the server did not answer the sign-in in time; try again, or allow a longer SSH timeout";
@@ -24,6 +27,10 @@ const AGENT_LATE: &str =
     "the SSH agent did not answer in time; it may be waiting for you to allow the use of a key";
 const HINT: &str = "a public repository on GitHub, GitLab or Bitbucket can be cloned without a key, with \
                     --url-scheme https";
+
+/// How long Git's credential helpers may take for one answer, as for HTTPS: enough to
+/// sign in in a window that they open.
+const HELPER_LIMIT: Duration = Duration::from_secs(300);
 
 /// How often to look whether the server has hung up while the agent is asked and
 /// something of the server's is unread.
@@ -64,8 +71,23 @@ struct Tried {
     unsigned: Vec<String>,
     /// Accepted, but not as enough.
     half: Option<String>,
+    /// How many keys the agent holds that cannot be offered.
+    unusable: usize,
     /// The key was chosen.
     only: bool,
+}
+
+/// How far the password of the address and the keys have led.
+enum Reached {
+    /// Signed in, with this key if it was one.
+    In(Option<Box<Identity>>),
+    /// The server takes a password, and no key.
+    Password(Tried),
+}
+
+/// Whether a server that goes on with `methods` takes a password and no key.
+fn only_passwords(methods: &MethodSet) -> bool {
+    methods.contains(&MethodKind::Password) && !methods.contains(&MethodKind::PublicKey)
 }
 
 impl Tried {
@@ -88,6 +110,12 @@ impl Tried {
         }
         if let Some(key) = self.half {
             said.push(format!("the server wants more than the key {key}"));
+        }
+        if self.unusable > 0 {
+            let number = self.unusable;
+            said.push(format!(
+                "{number} more in the SSH agent cannot be used by GWZ"
+            ));
         }
         said.extend(more);
         if said.is_empty() {
@@ -175,28 +203,55 @@ impl Limits {
 }
 
 impl Session {
-    /// Signs in with `proof`, whose key may be in the agent at `place`. `socket` is
-    /// what [`connect`](super::connect) gave. What was offered last is noted in any case.
+    /// Signs in to the server `to` with `proof`, whose key may be in the agent, or with
+    /// the answer of a credential helper. `socket` is what
+    /// [`connect`](super::connect) gave. What was offered last is noted in any case.
     pub(crate) fn sign_in(
+        &mut self,
+        context: &CallContext,
+        socket: TcpStream,
+        to: &Key,
+        proof: &Proof,
+        settings: &Settings,
+    ) -> Result<(), Failure> {
+        let user = to.user.as_deref().unwrap_or_default();
+        match self.with_proof(context, socket, user, proof, settings)? {
+            Reached::In(key) => self.key = key.map(|key| *key),
+            Reached::Password(tried) => {
+                self.with_helper(context, tried, user, to, settings)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn with_proof(
         &mut self,
         context: &CallContext,
         socket: TcpStream,
         user: &str,
         proof: &Proof,
-        place: &AgentPlace,
-    ) -> Result<(), Failure> {
+        settings: &Settings,
+    ) -> Result<Reached, Failure> {
         let (handle, offered) = (&mut self.handle, &mut self.spent.identity);
         let limits = self.limits;
         let stall = Stall::new(limits.sign_in(), SERVER_LATE);
-        self.key = self.engine.run(context, &stall, async {
+        self.engine.run(context, &stall, async {
             let mut tried = Tried {
                 only: proof.chosen.is_some(),
                 ..Tried::default()
             };
+            // One that was chosen never gives way to a helper.
+            let asks_helper =
+                |methods: &MethodSet| proof.chosen.is_none() && only_passwords(methods);
             if let Some(password) = &proof.password {
                 match with_password(handle, user, password, &stall, offered).await {
-                    Ok(true) => return Ok(None),
-                    Ok(false) => tried.password = offered.is_some(),
+                    Ok(None) => return Ok(Reached::In(None)),
+                    Ok(Some(methods)) => {
+                        tried.password = offered.is_some();
+                        if asks_helper(&methods) {
+                            return Ok(Reached::Password(tried));
+                        }
+                    }
                     Err(end) => {
                         tried.password = offered.is_some();
                         return Err(tried.ended(end));
@@ -204,13 +259,28 @@ impl Session {
                 }
             }
             stall.turn(Some(limits.agent), AGENT_LATE);
-            let identities = match Identities::find(proof.chosen.as_ref(), place).await {
+            let found = Identities::find(proof.chosen.as_ref(), &settings.agent).await;
+            let identities = match found {
                 Ok(identities) => identities,
                 Err(error) => {
+                    // Perhaps the server wants none. It was not asked yet.
+                    if proof.password.is_none() && proof.chosen.is_none() {
+                        stall.turn(limits.sign_in(), SERVER_LATE);
+                        match handle.authenticate_none(user).await {
+                            Ok(AuthResult::Success) => return Ok(Reached::In(None)),
+                            Ok(AuthResult::Failure {
+                                remaining_methods, ..
+                            }) if asks_helper(&remaining_methods) => {
+                                return Ok(Reached::Password(tried));
+                            }
+                            _ => {}
+                        }
+                    }
                     return Err(tried.refusal(Some(error.to_string())).with_source(error));
                 }
             };
             *offered = Some(identities.kind());
+            tried.unusable = identities.unusable();
             let offers = identities.offers().to_vec();
             let mut signer = Watched {
                 identities,
@@ -225,7 +295,7 @@ impl Session {
                 let name = offer.to_string();
                 let answer = with_key(handle, user, offer.offer(), &mut signer).await;
                 match answer {
-                    Ok(AuthResult::Success) => return Ok(Some(offer)),
+                    Ok(AuthResult::Success) => return Ok(Reached::In(Some(Box::new(offer)))),
                     Ok(AuthResult::Failure {
                         partial_success: true,
                         ..
@@ -237,7 +307,14 @@ impl Session {
                         tried.refused.push(name);
                         return Err(tried.ended(cause(handle).await));
                     }
-                    Ok(AuthResult::Failure { .. }) => tried.refused.push(name),
+                    Ok(AuthResult::Failure {
+                        remaining_methods, ..
+                    }) => {
+                        tried.refused.push(name);
+                        if tried.half.is_none() && asks_helper(&remaining_methods) {
+                            return Ok(Reached::Password(tried));
+                        }
+                    }
                     Err(AgentError::SessionEnded) if signer.deserted => {
                         let end = cause(handle).await;
                         if !end.refuses() {
@@ -257,19 +334,70 @@ impl Session {
                 }
             }
             Err(tried.refusal(None))
-        })??;
-        Ok(())
+        })?
+    }
+
+    /// Asks Git's credential helpers for the password of `user`, once, and offers it.
+    /// The runtime of the connection goes on meanwhile.
+    fn with_helper(
+        &mut self,
+        context: &CallContext,
+        tried: Tried,
+        user: &str,
+        to: &Key,
+        settings: &Settings,
+    ) -> Result<(), Failure> {
+        let only = "the server takes only passwords";
+        let Some(git) = &settings.git else {
+            return Err(tried.refusal(Some(only.to_owned())));
+        };
+        let host = match to.host.contains(':') {
+            true => format!("[{}]", to.host),
+            false => to.host.clone(),
+        };
+        let address = match to.port {
+            PORT => format!("ssh://{host}"),
+            port => format!("ssh://{host}:{port}"),
+        };
+        let call = context.with_deadline(Instant::now() + HELPER_LIMIT);
+        let answer = fill(&call, Program::new(git), &address, Some(user));
+        context.check()?;
+        let answer = answer.map_err(|error| {
+            let text = format!("{only}, and {error}");
+            match error {
+                HelperError::TimedOut => Failure::new(FailureKind::TimedOut, text),
+                error => tried.refusal(Some(text)).with_source(error),
+            }
+        })?;
+        let (handle, offered) = (&mut self.handle, &mut self.spent.identity);
+        // Whatever user name it answers, the one of the address signs in.
+        *offered = Some(IdentityKind::Password);
+        let stall = Stall::new(self.limits.sign_in(), SERVER_LATE);
+        self.engine.run(context, &stall, async {
+            let password = answer.password.expose();
+            match handle.authenticate_password(user, password).await {
+                Ok(AuthResult::Success) => Ok(()),
+                Ok(AuthResult::Failure {
+                    remaining_methods, ..
+                }) if !remaining_methods.is_empty() => {
+                    let text = "the server refused the password from the Git credential helper";
+                    Err(Tried::default().refusal(Some(text.to_owned())))
+                }
+                _ => Err(Tried::default().ended(cause(handle).await)),
+            }
+        })?
     }
 }
 
-/// Offers the password if the server takes any, and says whether that was enough.
+/// Offers the password if the server takes any. Gives what else the server takes, if
+/// that was not enough.
 async fn with_password(
     handle: &mut client::Handle<Server>,
     user: &str,
     password: &str,
     stall: &Stall,
     offered: &mut Option<IdentityKind>,
-) -> Result<bool, End> {
+) -> Result<Option<MethodSet>, End> {
     // A server that wants none is not to learn it.
     let mut answer = handle.authenticate_none(user).await;
     if let Ok(AuthResult::Failure {
@@ -282,10 +410,10 @@ async fn with_password(
         answer = handle.authenticate_password(user, password).await;
     }
     match answer {
-        Ok(AuthResult::Success) => Ok(true),
+        Ok(AuthResult::Success) => Ok(None),
         Ok(AuthResult::Failure {
             remaining_methods, ..
-        }) if !remaining_methods.is_empty() => Ok(false),
+        }) if !remaining_methods.is_empty() => Ok(Some(remaining_methods)),
         _ => Err(cause(handle).await),
     }
 }

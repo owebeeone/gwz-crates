@@ -250,3 +250,39 @@ fn a_connection_is_not_lent_before_its_service_has_ended() {
     );
     assert_eq!(far.seen.most.load(Ordering::SeqCst), 1);
 }
+
+/// After a night's sleep, say: all are dead, and nobody told. One wait shows it.
+#[test]
+fn the_dead_connections_of_a_server_cost_one_wait() {
+    const SILENCE: Duration = Duration::from_millis(400);
+    let far = good("asleep");
+    let connector = Ssh::new(Settings {
+        limits: Limits {
+            silence: Some(SILENCE),
+            ..Limits::default()
+        },
+        ..far.settings()
+    });
+    let port = far.serve(|| Conduct {
+        from: 2,
+        ..Conduct::new(At::Channel, Act::Hang)
+    });
+    let mut all: Vec<_> = (0..4)
+        .map(|_| begin(&connector, port, Service::ReceivePackList, 4))
+        .collect();
+    for exchange in &mut all {
+        list(&mut **exchange);
+        exchange.write(&context(), b"0000").unwrap();
+        assert_eq!(exchange.read(&context(), &mut [0; 8]).unwrap(), 4);
+        exchange.finish(&context()).unwrap();
+    }
+    drop(all);
+    thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let next = begin(&connector, port, Service::UploadPackList, 4);
+    let spent = started.elapsed();
+    let report = next.report();
+    assert_eq!((report.reused, report.attempts), (false, 2));
+    assert!(spent >= SILENCE && spent < SILENCE * 2, "{spent:?}");
+    assert_eq!(connections(&far), 5);
+}

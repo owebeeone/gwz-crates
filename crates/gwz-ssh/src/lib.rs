@@ -5,7 +5,8 @@
 //!
 //! It signs in with the key file of the remote if there is one, and then with that key
 //! alone. Else it offers the keys of the SSH agent, one after the other. A password in the
-//! address comes before both. The settings of `ssh` are not read.
+//! address comes before both. Git's credential helpers are asked for one if the server
+//! takes passwords and no keys. The settings of `ssh` are not read.
 //!
 //! # Connections
 //!
@@ -18,11 +19,17 @@
 //!
 //! The SSH library is asynchronous. Each connection has a runtime and a thread of
 //! its own, which reads, writes and does the cryptography, so that connections do
-//! not wait for each other. The caller's thread waits for that one, for a cancel
-//! and for its deadline, whichever is first. The end of the connection or of the
-//! call that opens it ends the thread and closes the socket, and nobody waits for
-//! that. One thing cannot be cut short: a look-up of the host's name that hangs
-//! keeps a thread until the system gives it up.
+//! not wait for each other. One more thread waits for the sockets of all. The
+//! caller's thread waits for that of its connection, for a cancel and for its
+//! deadline, whichever is first. The end of the connection or of the call that opens
+//! it ends the thread and closes the socket, and nobody waits for that. One thing
+//! cannot be cut short: a look-up of the host's name that hangs keeps a thread until
+//! the system gives it up.
+//!
+//! # Open files
+//!
+//! One for each connection, two more while it signs in, and three for all. The usual
+//! limit on macOS is 256 for a program, and Git needs some for the packs.
 
 mod command;
 mod conversation;
@@ -32,6 +39,7 @@ mod known_hosts;
 mod reach;
 mod session;
 
+use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -63,6 +71,9 @@ pub struct Settings {
     pub home: PathBuf,
     /// Where the SSH agent answers.
     pub agent: AgentPlace,
+    /// The `git` program, whose credential helpers are asked for the password when a
+    /// server takes only passwords and no key file was chosen. `None` asks nobody.
+    pub git: Option<PathBuf>,
     /// How long to wait for others.
     pub limits: Limits,
 }
@@ -85,6 +96,11 @@ pub struct Limits {
     /// the caller between two calls, such as Git when it makes a pack, and the server at the
     /// end of a push, whose hooks may still run.
     pub work: Duration,
+    /// After this time without a word from a server it is asked for a sign of life: 60 s.
+    /// After four times that without one the connection is lost. So a router between
+    /// does not forget one on which a hook runs or a pack is made for long. 1.0.22 has
+    /// the system do the same.
+    pub life: Duration,
 }
 
 impl Default for Limits {
@@ -93,6 +109,7 @@ impl Default for Limits {
             silence: Some(Duration::from_secs(9)),
             agent: Duration::from_secs(120),
             work: Duration::from_secs(600),
+            life: Duration::from_secs(60),
         }
     }
 }
@@ -102,7 +119,7 @@ impl Default for Limits {
 /// A clone shares the connections, for operations that overlap: each has its clone,
 /// and what happens to one leaves the connections of the others alone. The last one
 /// to go closes them.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ssh {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
@@ -110,10 +127,20 @@ pub struct Ssh {
     salt: [u8; 32],
 }
 
+/// Without the salt: with it, a weak password could be guessed from a [`Key`].
+impl fmt::Debug for Ssh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ssh")
+            .field("settings", &self.settings)
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Ssh {
     /// A connector that has no connections yet.
     pub fn new(settings: Settings) -> Self {
-        let pool = Pool::new(Dial(settings.clone()), SystemClock, Rules::default());
+        let pool = Pool::new(Dial::new(settings.clone()), SystemClock, Rules::default());
         let mut salt = [0; 32];
         aws_lc_rs::rand::fill(&mut salt).expect("the system has random numbers");
         Self {
@@ -132,6 +159,9 @@ impl Ssh {
         report: &mut Report,
     ) -> Result<Conversation, Failure> {
         context.check()?;
+        if let Kind::Invalid(problem) = address.kind() {
+            return Err(Failure::new(FailureKind::Protocol, problem.to_string()));
+        }
         let no_host = || Failure::new(FailureKind::Unreachable, "the address names no host");
         let host = address.host().ok_or_else(no_host)?;
         // Asked again once the server has said what it runs on.
@@ -158,10 +188,16 @@ impl Ssh {
             }
             (report.reused, report.identity) = (reused, session.spent.identity);
             let opened = timed(&mut report.transferring, || session.channel(context));
-            if opened.is_err() && reused && context.check().is_ok() {
-                continue;
-            }
-            let mut channel = opened?;
+            let mut channel = match opened {
+                Ok(channel) => channel,
+                Err(failure) if reused && context.check().is_ok() => {
+                    if failure.kind() == FailureKind::TimedOut {
+                        session.died();
+                    }
+                    continue;
+                }
+                Err(failure) => return Err(failure),
+            };
             timed(&mut report.transferring, || {
                 session.start(context, &mut channel, service, address.path())
             })?;
@@ -197,7 +233,8 @@ fn add(report: &mut Report, more: Option<&Report>) {
 
 impl Connector for Ssh {
     fn shape(&self, address: &Address) -> Option<Shape> {
-        matches!(address.kind(), Kind::Ssh | Kind::Scp).then_some(Shape::Conversation)
+        // Also one that cannot be used, so that nobody else tries: `open` says why.
+        address.over_ssh().then_some(Shape::Conversation)
     }
 
     fn open(

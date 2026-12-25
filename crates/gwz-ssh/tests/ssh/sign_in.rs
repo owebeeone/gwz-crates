@@ -4,12 +4,15 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use gwz_connect::{Choice, Connector, Failure, FailureKind, IdentityKind, Report, Service};
-use gwz_git_url::{Address, Platform, parse};
+use gwz_connect::{
+    CallContext, Cancel, Choice, Connector, Failure, FailureKind, IdentityKind, Report, Service,
+    Shape,
+};
+use gwz_git_url::{Address, Platform, Problem, parse};
 use gwz_ssh::{Limits, Settings, Ssh};
 use russh::keys::HashAlg;
 
-use crate::far::stand_in::{Held, Mood, key};
+use crate::far::stand_in::{Held, Mood, key, odd_keys};
 use crate::far::{Act, At, Conduct, Far, HOST, address, context, fails, open};
 
 const HINT: &str = "--url-scheme https";
@@ -356,4 +359,170 @@ fn a_server_that_leaves_while_the_agent_waits_is_noticed() {
         assert!(failure.to_string().contains(text), "{failure}");
         assert!(started.elapsed() < Duration::from_secs(2), "{act:?}");
     }
+}
+
+/// As 1.0.22 does: Git's credential helpers know the password of a server that takes no
+/// keys. They are asked for that host and user, and only for such a server.
+#[test]
+fn a_server_that_takes_only_passwords_gets_the_one_of_the_credential_helper() {
+    let sent = |far: &Far| std::mem::take(&mut *far.seen.passwords.lock().unwrap());
+    let with = |far: &Far, reply: Option<&str>| {
+        Ssh::new(Settings {
+            git: Some(far.git(reply)),
+            ..far.settings()
+        })
+    };
+    let keyless = |far: &Far| {
+        far.serve(|| Conduct {
+            password: Some("p@ss:word"),
+            keyless: true,
+            ..Conduct::new(At::Never, Act::Hang)
+        })
+    };
+    // 1.0.22 looks at the password only.
+    let right = Some("username=oauth\npassword=p@ss:word\n");
+    // Whether or not there is a key that could be offered.
+    for keys in [&[1, 2][..], &[]] {
+        let far = holding(&format!("helper-{}", keys.len()), keys, Mood::Signs);
+        let port = keyless(&far);
+        let connector = with(&far, right);
+        let report = serve(&connector, &address(port, "/r"), None).unwrap();
+        assert_eq!(report.identity, Some(IdentityKind::Password));
+        let question = format!("credential fill url=ssh://{HOST}:{port} username=me \n");
+        assert_eq!(far.questions(), question);
+        assert_eq!(sent(&far), ["p@ss:word"]);
+        let again = serve(&connector, &address(port, "/r"), None).unwrap();
+        assert!(again.reused && far.questions().is_empty());
+        // After the one of the address, if that is wrong.
+        let text = format!("ssh://me:marker@{HOST}:{port}/r");
+        serve(&connector, &parse(&text, Platform::Unix), None).unwrap();
+        assert_eq!(sent(&far), ["marker", "p@ss:word"]);
+        assert_eq!(far.questions(), question);
+
+        // Not when it takes keys, and not when one was chosen.
+        let mine = far.key_file("mine", 3);
+        let failure = serve(&connector, &address(port, "/r"), Some(mine)).unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::SignInRefused);
+        let failure = fails(&connector, &address(takes(&far, &[4]), "/r"));
+        assert_eq!(failure.kind(), FailureKind::SignInRefused);
+        assert_eq!((sent(&far).len(), &*far.questions()), (0, ""));
+
+        for (reply, reason) in [
+            (
+                Some("username=me\npassword=marker\n"),
+                "refused the password from",
+            ),
+            (Some("username=me\n"), "only passwords, and"),
+            (None, "only passwords, and"),
+        ] {
+            let failure = fails(&with(&far, reply), &address(port, "/r"));
+            assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+            let text = failure.to_string();
+            assert!(text.contains(reason) && text.contains(HINT), "{text}");
+            assert!(!format!("{text} {failure:?}").contains("marker"));
+            let asked = far.questions();
+            assert_eq!(asked.lines().count(), 1, "asked once: {asked}");
+        }
+        let failure = fails(&far.connector(), &address(port, "/r"));
+        assert!(
+            failure.to_string().contains("takes only passwords"),
+            "{failure}"
+        );
+    }
+}
+
+/// The helper may open a window, and the user leaves it alone.
+#[test]
+fn a_helper_is_asked_while_the_server_waits_and_a_cancel_ends_it() {
+    let far = holding("helper-late", &[], Mood::Signs);
+    let port = far.serve(|| Conduct {
+        password: Some("p"),
+        keyless: true,
+        ..Conduct::new(At::Never, Act::Hang)
+    });
+    let after = |time: usize| {
+        let reply = format!("{time}\nusername=me\npassword=p\n");
+        Ssh::new(Settings {
+            git: Some(far.git(Some(&reply))),
+            limits: Limits {
+                silence: Some(SILENCE / 4),
+                ..Limits::default()
+            },
+            ..far.settings()
+        })
+    };
+    // Longer than a server may be silent.
+    serve(&after(500), &address(port, "/r"), None).unwrap();
+    let connector = after(20_000);
+    let cancel = Cancel::new();
+    let late = CallContext::new(cancel.clone(), None);
+    let place = parse(&format!("ssh://you@{HOST}:{port}/r"), Platform::Unix);
+    far.questions();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while started.elapsed() < SILENCE * 20 && far.questions().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.cancel();
+        });
+        let failure = open(&connector, &late, &place).map(drop).unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::Cancelled);
+    });
+    let spent = started.elapsed();
+    assert!(spent < Duration::from_secs(5), "{spent:?}");
+}
+
+#[test]
+fn an_agent_with_a_key_that_cannot_be_used_still_signs_in() {
+    let mut keys: Vec<_> = odd_keys().into_iter().map(Held::odd).collect();
+    keys.push(Held::from(key(2)).commented(b"Andr\xe9"));
+    keys.push(key(1).into());
+    let far = Far::holding("odd", keys, Mood::Signs, |_, _| Vec::new());
+    let right = address(takes(&far, &[1]), "/r");
+    serve(&far.connector(), &right, None).unwrap();
+    assert_eq!(far.offers(), [2, 1]);
+    let chosen = far.key_file("mine.pub", 1);
+    serve(&far.connector(), &right, Some(chosen)).unwrap();
+    assert_eq!(far.offers(), [1]);
+    let failure = fails(&far.connector(), &address(takes(&far, &[3]), "/r"));
+    let more = format!("{} more in the SSH agent", odd_keys().len());
+    assert!(failure.to_string().contains(&more), "{failure}");
+
+    let keys = odd_keys().into_iter().map(Held::odd).collect();
+    let far = Far::holding("only-odd", keys, Mood::Signs, |_, _| Vec::new());
+    let failure = fails(&far.connector(), &address(takes(&far, &[3]), "/r"));
+    let text = failure.to_string();
+    assert!(text.contains("only keys that GWZ cannot use"), "{text}");
+}
+
+/// Nobody else may try it: libgit2 would, with an SSH of its own.
+#[test]
+fn an_address_that_cannot_be_used_is_refused_with_the_reason() {
+    let far = holding("unusable", &[1], Mood::Signs);
+    let connector = far.connector();
+    for (text, reason) in [
+        ("ssh://-x@h.invalid/r", Problem::BadHost),
+        ("ssh://me:p%0Aw@h.invalid/r", Problem::ControlCharacter),
+        ("ssh://me:%ff@h.invalid/r", Problem::BadEncoding),
+        ("me@-h.invalid:r", Problem::BadHost),
+    ] {
+        let address = parse(text, Platform::Unix);
+        assert_eq!(
+            connector.shape(&address),
+            Some(Shape::Conversation),
+            "{text}"
+        );
+        let failure = fails(&connector, &address);
+        assert_eq!(failure.kind(), FailureKind::Protocol, "{text}");
+        assert_eq!(failure.to_string(), reason.to_string(), "{text}");
+    }
+    for text in ["https://h.invalid:x/r", "ftp://h.invalid/r", "/r"] {
+        assert_eq!(
+            connector.shape(&parse(text, Platform::Unix)),
+            None,
+            "{text}"
+        );
+    }
+    assert!(!format!("{connector:?}").contains("salt"), "{connector:?}");
 }

@@ -88,6 +88,7 @@ impl std::error::Error for Problem {}
 #[derive(Clone, PartialEq, Eq)]
 pub struct Address {
     kind: Kind,
+    over_ssh: bool,
     user: Option<String>,
     host: Option<String>,
     port: Option<u16>,
@@ -111,6 +112,12 @@ impl Address {
     /// The form of the address.
     pub fn kind(&self) -> &Kind {
         &self.kind
+    }
+
+    /// True when the address is written as one that is served over SSH, also if it
+    /// cannot be used and its kind only says why.
+    pub fn over_ssh(&self) -> bool {
+        self.over_ssh
     }
 
     /// The user name in an address served over SSH or `git://`, decoded, without
@@ -173,6 +180,7 @@ impl Address {
 pub fn parse(text: &str, platform: Platform) -> Address {
     let mut address = Address {
         kind: Kind::Local,
+        over_ssh: false,
         user: None,
         host: None,
         port: None,
@@ -231,6 +239,7 @@ fn read_plain(text: &str, platform: Platform, address: &mut Address) -> Result<(
         address.written = text.to_owned();
         return Ok(());
     }
+    address.over_ssh = true;
     // A bracketed host may hold colons; the separator follows the bracket. An
     // `@[` after the first colon belongs to the path.
     let first = text.find(':').unwrap_or(text.len());
@@ -240,7 +249,7 @@ fn read_plain(text: &str, platform: Platform, address: &mut Address) -> Result<(
         false => 0,
     };
     let colon = search + text[search..].find(':').ok_or(Problem::BadHost)?;
-    set_server(&text[..colon], address)?;
+    set_server(&text[..colon], |part| Ok(part.to_owned()), address)?;
     let path = &text[colon + 1..];
     address.kind = Kind::Scp;
     address.written = path.to_owned();
@@ -268,6 +277,7 @@ fn read_url(
             return Ok(());
         }
     };
+    address.over_ssh = kind == Kind::Ssh;
     let web = matches!(kind, Kind::Https | Kind::Http);
     if web && rest.chars().any(char::is_control) {
         return Err(Problem::ControlCharacter);
@@ -287,22 +297,21 @@ fn read_url(
     } else if kind == Kind::File {
         address.path = file_path(&decode(authority)?, &decode(written)?, platform);
     } else {
-        let authority = decode(authority)?;
-        if authority.contains('/') {
-            return Err(Problem::BadHost);
-        }
-        set_server(&authority, address)?;
+        set_server(authority, decode, address)?;
         address.path = before_tilde(&decode(written)?).to_owned();
     }
     address.kind = kind;
     Ok(())
 }
 
-/// User, host and port of an SSH, scp-form or `git://` authority.
-fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
-    if authority.chars().any(char::is_control) {
-        return Err(Problem::ControlCharacter);
-    }
+/// User, host and port of an SSH, scp-form or `git://` authority. It is taken apart
+/// as it is written, and then each part is decoded, so that an escaped delimiter
+/// belongs to its part.
+fn set_server(
+    authority: &str,
+    decode: impl Fn(&str) -> Result<String, Problem>,
+    address: &mut Address,
+) -> Result<(), Problem> {
     let (user, server) = match authority.find("@[") {
         Some(at) => (&authority[..at], &authority[at + 1..]),
         None if authority.starts_with('[') => ("", authority),
@@ -330,13 +339,20 @@ fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
     // Also for `[user:password@host]:path`, which is no URL.
     let (name, password) = user.split_once(':').unwrap_or((user, ""));
     address.has_password |= name.len() < user.len();
+    let part = |written: &str| match decode(written)? {
+        text if text.contains(char::is_control) => Err(Problem::ControlCharacter),
+        text => Ok(text),
+    };
+    let (name, password, decoded) = (part(name)?, part(password)?, part(host)?);
+    let delimiters = |text: &str| text.matches(['/', '@', ':', '[', ']']).count();
     // A leading dash would be read as an option by an SSH program.
-    if user.starts_with('-') || host.starts_with('-') {
+    if name.starts_with('-') || decoded.starts_with('-') || delimiters(&decoded) > delimiters(host)
+    {
         return Err(Problem::BadHost);
     }
-    let filled = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+    let filled = |text: String| Some(text).filter(|text| !text.is_empty());
     (address.user, address.password) = (filled(name), filled(password));
-    set_host(host, port, address)
+    set_host(&decoded, port, address)
 }
 
 /// Host and port of an `http://` or `https://` authority.

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gwz_connect::{Cancel, FailureKind};
+use gwz_connect::{Cancel, Failure, FailureKind};
 
 use crate::{Key, Rules};
 
@@ -40,6 +40,8 @@ struct Held<C> {
     /// When the opening began, and then when it had succeeded.
     born: Instant,
     state: State<C>,
+    /// It is taken for dead, and closed instead of lent.
+    dead: bool,
 }
 
 /// What a borrower gets when its wait ends.
@@ -49,7 +51,7 @@ pub(crate) enum Grant<C> {
     /// A place for a new connection.
     Open(u64),
     /// The host is down, for this reason.
-    Down(FailureKind),
+    Down(FailureKind, Arc<str>),
 }
 
 struct Waiter<C> {
@@ -77,6 +79,8 @@ struct Lowered {
 struct Down {
     key: Arc<Key>,
     kind: FailureKind,
+    /// What the last try said.
+    said: Arc<str>,
     /// When the last try that counts failed.
     since: Instant,
     retests: u32,
@@ -170,7 +174,7 @@ impl<C> Book<C> {
         match self.waiters.remove(&borrower).and_then(|w| w.grant) {
             Some(Grant::Idle(place, connection)) => self.returned(place, connection, now),
             Some(Grant::Open(place)) => self.free(place),
-            Some(Grant::Down(_)) | None => {}
+            Some(Grant::Down(..)) | None => {}
         }
     }
 
@@ -192,6 +196,18 @@ impl<C> Book<C> {
         self.set(place, State::Idle(now, connection));
     }
 
+    /// The connection of `place` has died and nobody told, some time since it was lent
+    /// at `lent`. What was idle then has most likely died with it.
+    pub(crate) fn died(&mut self, place: u64, lent: Instant) {
+        let Some(key) = self.places.get(&place).map(|held| Arc::clone(&held.key)) else {
+            return;
+        };
+        for held in self.places.values_mut() {
+            let idle = matches!(held.state, State::Idle(since, _) if since <= lent);
+            held.dead |= idle && held.key.same_server(&key);
+        }
+    }
+
     pub(crate) fn closing(&mut self, place: u64) {
         self.set(place, State::Closing);
     }
@@ -209,7 +225,8 @@ impl<C> Book<C> {
 
     /// Opening for `place` failed, and nobody ended it. Frees the place and
     /// says whether the borrower is to try again.
-    pub(crate) fn refused(&mut self, place: u64, kind: FailureKind, now: Instant) -> bool {
+    pub(crate) fn refused(&mut self, place: u64, failure: &Failure, now: Instant) -> bool {
+        let kind = failure.kind();
         let Some(Held { key, born, .. }) = self.places.remove(&place) else {
             return false;
         };
@@ -244,6 +261,7 @@ impl<C> Book<C> {
             self.down.push(Down {
                 key,
                 kind,
+                said: failure.to_string().into(),
                 since: now,
                 retests: 0,
                 next: now + self.rules.retest,
@@ -259,6 +277,7 @@ impl<C> Book<C> {
             down.next = now + self.rules.retest;
         } else {
             (down.kind, down.since) = (kind, now);
+            down.said = failure.to_string().into();
             down.retests += 1;
             down.next = now
                 + if down.retests < RETESTS {
@@ -280,7 +299,8 @@ impl<C> Book<C> {
             .places
             .iter()
             .filter(|(_, held)| {
-                matches!(held.state, State::Idle(..)) && (self.ended || self.due(held) <= now)
+                let over = self.ended || held.dead || self.due(held) <= now;
+                matches!(held.state, State::Idle(..)) && over
             })
             .map(|(place, _)| *place)
             .collect();
@@ -305,7 +325,7 @@ impl<C> Book<C> {
             let (key, limit) = (Arc::clone(&waiter.key), waiter.limit);
             let until = match self.serve(borrower, &key, limit, now, &mut promised, &mut effects) {
                 Ok(grant) => {
-                    if !matches!(grant, Grant::Down(_)) {
+                    if !matches!(grant, Grant::Down(..)) {
                         self.passed(borrower, &key);
                     }
                     if let Some(waiter) = self.waiters.get_mut(&borrower) {
@@ -341,7 +361,7 @@ impl<C> Book<C> {
         }
         let down = self.down.iter().find(|d| d.key.same_server(key)).cloned();
         if let Some(down) = down.as_ref().filter(|down| down.retests >= RETESTS) {
-            return Ok(Grant::Down(down.kind));
+            return Ok(Grant::Down(down.kind, Arc::clone(&down.said)));
         }
         if let Some(until) = self.expect(borrower, key, now, promised) {
             return Err(Some(until));
@@ -366,6 +386,7 @@ impl<C> Book<C> {
                 key: Arc::clone(key),
                 born: now,
                 state: State::Opening,
+                dead: false,
             };
             self.places.insert(place, held);
             return Ok(Grant::Open(place));
@@ -495,14 +516,5 @@ impl<C> Book<C> {
             State::Idle(since, _) => old.min(since + self.rules.idle),
             _ => old,
         }
-    }
-
-    /// When the next connection can be due, those not yet idle or open included.
-    pub(crate) fn next_due(&self, now: Instant) -> Instant {
-        let later = now + self.rules.idle.min(self.rules.age);
-        let old_in_use =
-            |held: &&Held<C>| !matches!(held.state, State::Idle(..)) && self.due(held) <= now;
-        let known = self.places.values().filter(|held| !old_in_use(held));
-        known.map(|held| self.due(held)).fold(later, Instant::min)
     }
 }

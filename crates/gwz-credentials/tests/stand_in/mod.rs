@@ -62,6 +62,7 @@ pub fn key(number: u8) -> PrivateKey {
 #[derive(Clone)]
 pub struct Held {
     listed: Vec<u8>,
+    comment: Vec<u8>,
     key: PrivateKey,
     /// It is in a device, whose signatures say so.
     device: bool,
@@ -81,6 +82,19 @@ impl Held {
         }
     }
 
+    /// Lists this, whatever it is, and signs nothing for it.
+    pub fn odd(listed: Vec<u8>) -> Self {
+        Self {
+            listed,
+            ..Self::locked(key(0))
+        }
+    }
+
+    pub fn commented(self, comment: &[u8]) -> Self {
+        let comment = comment.to_vec();
+        Self { comment, ..self }
+    }
+
     /// The key `number` as if a security key held it.
     pub fn in_device(number: u8) -> (Self, PublicKey) {
         let key = key(number);
@@ -93,6 +107,7 @@ impl Held {
                 listed,
                 key,
                 device,
+                comment: Vec::new(),
                 locked: false,
             },
             public,
@@ -113,11 +128,36 @@ impl From<PrivateKey> for Held {
         let listed = key.public_key().public_key_bytes();
         Self {
             listed,
+            comment: b"throw-away".into(),
             key,
             device: false,
             locked: false,
         }
     }
+}
+
+/// A key of `kind`, which holds these fields.
+pub fn blob(kind: &str, fields: &[&[u8]]) -> Vec<u8> {
+    let mut blob = Vec::new();
+    put(&mut blob, kind.as_bytes());
+    for field in fields {
+        put(&mut blob, field);
+    }
+    blob
+}
+
+/// Keys that `ssh-add` and agents take and the SSH library cannot read.
+pub fn odd_keys() -> Vec<Vec<u8>> {
+    let point = [&[4][..], &[7; 64]].concat();
+    vec![
+        blob("ssh-ed448", &[&[7; 57]]),
+        blob("ecdsa-sha2-brainpoolP256r1", &[b"brainpoolP256r1", &point]),
+        blob("sk-ssh-ed25519-cert-v01@openssh.com", &[&[7; 32]]),
+        blob("ssh-rsa-cert-v01@openssh.com", &[&[7; 32], &[1, 0, 1]]),
+        blob("ssh-rsa", &[&[1, 0, 1], &[]]),
+        Vec::new(),
+        vec![0, 0, 1],
+    ]
 }
 
 /// Starts one in the runtime this is called in. `folder` is for its socket.
@@ -169,7 +209,7 @@ fn list(keys: &[Held]) -> Vec<u8> {
     answer.extend((keys.len() as u32).to_be_bytes());
     for key in keys {
         put(&mut answer, &key.listed);
-        put(&mut answer, b"throw-away");
+        put(&mut answer, &key.comment);
     }
     answer
 }

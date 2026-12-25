@@ -157,8 +157,12 @@ impl Case {
                 format!("{b} is finishing")
             }),
             14 => self.pick(&holding).map_or_else(String::new, |b| {
-                self.world.breaks(b);
-                format!("{b} breaks")
+                if self.random.below(2) == 0 {
+                    self.world.breaks(b);
+                    return format!("{b} breaks");
+                }
+                self.world.died(b);
+                format!("{b} finds its connection dead")
             }),
             15 | 16 => {
                 let closing = self.world.closing();

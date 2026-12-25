@@ -3,7 +3,6 @@ mod sign_in;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use gwz_connect::{CallContext, Failure, FailureKind, Report, Service};
 use gwz_credentials::Identity;
@@ -38,11 +37,6 @@ const MORE_EXCHANGES: [kex::Name; 7] = [
     kex::DH_G18_SHA512,
 ];
 const MORE_CIPHERS: [cipher::Name; 1] = [cipher::AES_128_GCM];
-
-/// After this time without a word from the server it is asked for one, and a connection
-/// is dead after four times that. So a router between does not forget a connection on
-/// which a hook runs, or a pack is made, for long. 1.0.22 has the system do the same.
-const ASK_FOR_LIFE: Duration = Duration::from_secs(60);
 
 /// A connection to a server whose host key was found in order.
 pub(crate) struct Session {
@@ -83,7 +77,7 @@ pub(crate) fn connect(
         cipher: [&*usual.cipher, &MORE_CIPHERS].concat().into(),
         ..usual
     };
-    config.keepalive_interval = Some(ASK_FOR_LIFE);
+    config.keepalive_interval = Some(limits.life);
     let seen = Arc::<Seen>::default();
     let server = Server {
         known,
@@ -100,8 +94,12 @@ pub(crate) fn connect(
     })?;
     let (socket, same) = connected.map_err(unreachable)?;
     let mute = "the host accepted the connection and then did not answer in time";
+    // The library starts its part of the work where this runs.
     let handle = client::connect_stream(Arc::new(config), socket, server);
+    let handle = engine.runtime.spawn(handle);
     let handle = engine.run(context, &Stall::new(limits.silence, mute), handle)?;
+    // The other error is a panic in there.
+    let handle = handle.unwrap_or_else(|_| Err(Error::Inconsistent.into()));
     let session = Session {
         engine,
         handle: handle.map_err(End::connect_failure)?,
@@ -283,6 +281,9 @@ impl End {
             | Self::Broke(
                 Error::Disconnect | Error::HUP | Error::IO(_) | Error::SendError | Error::RecvError,
             ) => (ConnectionLost, lost),
+            Self::Broke(Error::KeepaliveTimeout | Error::InactivityTimeout) => {
+                (ConnectionLost, "the server gives no sign of life")
+            }
             Self::Broke(Error::NoCommonAlgo {
                 kind: AlgorithmKind::Key,
                 ..

@@ -72,6 +72,9 @@ pub struct Hub {
     changed: Condvar,
 }
 
+/// A host that refuses everybody at once.
+const NOBODY: &str = "nobody";
+
 fn me() -> usize {
     let name = thread::current().name().map(str::to_owned);
     name.and_then(|n| n.parse().ok()).expect("a borrower")
@@ -153,6 +156,9 @@ impl Opener for Fake {
     type Proof = ();
 
     fn open(&self, key: &Key, (): &(), context: &CallContext) -> Result<Wire, Failure> {
+        if key.host == NOBODY {
+            return Err(Failure::new(FailureKind::ServerRefused, "nobody"));
+        }
         let borrower = me();
         {
             let mut state = self.0.lock();
@@ -434,11 +440,20 @@ impl World {
         self.settle();
     }
 
-    /// Calls `tend`, and says in how long the next call is due.
-    pub fn tend(&self) -> Duration {
-        let next = self.pool().tend();
+    /// Uses the pool for a host of its own, so that it closes what is due.
+    pub fn tend(&self) {
+        let context = CallContext::new(Cancel::new(), None);
+        let refused = self
+            .pool()
+            .borrow(&key(NOBODY, "a"), &(), most(1), &context);
+        refused.expect_err("it refuses at once");
         self.settle();
-        next - self.hub.lock().now
+    }
+
+    /// The server is silent on the connection of the borrower, who gives it up.
+    pub fn died(&self, borrower: usize) {
+        self.lease(borrower).expect("it has one").died();
+        self.settle();
     }
 
     /// Waits for the threads of borrowers that are done.

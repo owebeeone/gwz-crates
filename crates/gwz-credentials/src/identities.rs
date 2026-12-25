@@ -47,6 +47,9 @@ impl Eq for Identity {}
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = self.public.split(' ').next().unwrap_or_default();
+        // An agent can name a kind as it likes, and this goes to a terminal.
+        let plain = !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_graphic());
+        let kind = if plain { kind } else { "unknown-kind" };
         let fingerprint = self.offer.public_key().fingerprint(HashAlg::Sha256);
         write!(f, "{kind} {fingerprint}")
     }
@@ -93,6 +96,7 @@ impl From<Certificate> for Identity {
 #[derive(Debug)]
 pub struct Identities {
     offers: Vec<Identity>,
+    unusable: usize,
     signer: Holder,
 }
 
@@ -117,14 +121,15 @@ impl Identities {
             }) => {
                 return Ok(Self {
                     offers: vec![identity.clone()],
+                    unusable: 0,
                     signer: Holder::File(Arc::clone(key)),
                 });
             }
             Some(file) => Some(&file.identity),
             None => None,
         };
-        let mut agent = Agent::reach(place).await?;
-        let mut offers = agent.identities().await?;
+        let (agent, held) = Agent::reach(place).await?;
+        let mut offers = held.identities;
         if let Some(chosen) = chosen {
             offers.retain(|offer| offer == chosen);
             offers.truncate(1);
@@ -133,10 +138,14 @@ impl Identities {
             }
         }
         if offers.is_empty() {
-            return Err(IdentitiesError::NoKeys);
+            return Err(match held.unusable {
+                0 => IdentitiesError::NoKeys,
+                _ => IdentitiesError::NoUsableKeys,
+            });
         }
         Ok(Self {
             offers,
+            unusable: held.unusable,
             signer: Holder::Agent(agent),
         })
     }
@@ -144,6 +153,12 @@ impl Identities {
     /// The identities, in the order in which to offer them: at least one.
     pub fn offers(&self) -> &[Identity] {
         &self.offers
+    }
+
+    /// How many keys of the agent are not among them, since they are of a kind or in a
+    /// form that GWZ cannot use.
+    pub fn unusable(&self) -> usize {
+        self.unusable
     }
 
     /// Whether a key file or the agent signs.
@@ -204,6 +219,8 @@ pub enum IdentitiesError {
     Agent(AgentError),
     /// The agent holds no key.
     NoKeys,
+    /// The agent holds only keys that GWZ cannot use.
+    NoUsableKeys,
     /// The agent does not hold the key that was chosen.
     NotInAgent,
 }
@@ -219,6 +236,10 @@ impl fmt::Display for IdentitiesError {
         match self {
             Self::Agent(error) => error.fmt(f),
             Self::NoKeys => f.write_str("the SSH agent holds no key; add one with ssh-add"),
+            Self::NoUsableKeys => f.write_str(
+                "the SSH agent holds only keys that GWZ cannot use; add an Ed25519, ECDSA or \
+                 RSA key with ssh-add",
+            ),
             Self::NotInAgent => f.write_str(
                 "the SSH agent does not hold the chosen key; add it with ssh-add. No other key \
                  was tried",

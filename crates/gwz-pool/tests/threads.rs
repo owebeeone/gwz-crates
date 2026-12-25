@@ -288,7 +288,6 @@ fn a_time_without_an_end_is_a_long_one() {
     assert!(borrow(&key("b")).is_err(), "no room for a second one");
     lease.clean();
     borrow(&key("a")).expect("idle").clean();
-    assert!(pool.tend() > Instant::now() + SOON * 1000);
     let other = Key {
         host: "other".into(),
         ..key("a")
