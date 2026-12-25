@@ -23,6 +23,7 @@ pub use secret::{Answer, Secret};
 cfg_if::cfg_if! {
     if #[cfg(feature = "agent")] {
         mod agent;
+        mod der;
         mod identities;
         mod keyfile;
 

@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt"], optional
 pageant = { version = "0.2", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true
@@ -39,4 +39,12 @@ path = "tests/programs/credential_actor.rs"
 
 [[test]]
 name = "agent"
+required-features = ["agent"]
+
+[[test]]
+name = "identities"
+required-features = ["agent"]
+
+[[test]]
+name = "pageant"
 required-features = ["agent"]

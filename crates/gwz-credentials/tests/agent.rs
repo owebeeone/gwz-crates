@@ -89,6 +89,24 @@ async fn it_says_what_is_wrong() {
 }
 
 #[tokio::test]
+async fn only_a_clear_refusal_to_sign_lets_the_next_key_be_tried() {
+    for (mood, clear) in [
+        (Mood::Refuses, true),
+        (Mood::SignsNonsense, false),
+        (Mood::LeavesWhenAskedToSign, false),
+    ] {
+        let folder = Folder::new(&format!("clear-{mood:?}"));
+        let stand_in = start(&folder.0, vec![key(1)], mood);
+        let mut agent = Agent::connect(&stand_in.place).await.unwrap();
+        agent.keys().await.unwrap();
+        let error = sign(&mut agent, 1).await.unwrap_err();
+        assert_eq!(error.is_refusal(), clear, "{mood:?} {error:?}");
+    }
+    assert!(!AgentError::NotSet.is_refusal());
+    assert!(!AgentError::SessionEnded.is_refusal());
+}
+
+#[tokio::test]
 async fn a_silent_agent_is_left_at_once() {
     for mood in [Mood::Silent, Mood::SilentWhenAskedToSign] {
         let folder = Folder::new(&format!("{mood:?}"));
@@ -111,20 +129,45 @@ cfg_if::cfg_if! {
     if #[cfg(windows)] {
         #[tokio::test]
         async fn a_place_that_is_no_pipe_is_refused_and_not_waited_for() {
-            for place in [r"C:\tmp\ssh-abc\agent.1", "/tmp/ssh-abc/agent.1", ""] {
+            for place in [
+                r"C:\tmp\ssh-abc\agent.1",
+                "/tmp/ssh-abc/agent.1",
+                "",
+                r"\\server\pipe\agent",
+                r"\\.\pipe\",
+                r"\\.\pipe\a\b",
+                r"\\.\pip\u{e9}",
+            ] {
                 let error = Agent::connect(Path::new(place)).await.unwrap_err();
                 assert!(matches!(error, AgentError::NoPipe), "{place} {error:?}");
             }
             let folder = Folder::new("slashes");
             let stand_in = start(&folder.0, vec![key(1)], Mood::Signs);
-            let place = stand_in.place.to_string_lossy().replace('\\', "/");
-            assert_eq!(Agent::connect(Path::new(&place)).await.unwrap().keys().await.unwrap().len(), 1);
+            let place = stand_in.place.to_string_lossy().into_owned();
+            for place in [place.replace('\\', "/"), place.replace("pipe", "PIPE"), place.to_uppercase()] {
+                let mut agent = Agent::connect(Path::new(&place)).await.unwrap();
+                assert_eq!(agent.keys().await.unwrap().len(), 1, "{place}");
+            }
         }
     } else {
+        use gwz_credentials::AgentPlace;
         #[tokio::test]
         async fn a_place_that_is_no_socket_is_refused() {
             let error = Agent::connect(Path::new("/dev/null")).await.unwrap_err();
             assert!(matches!(error, AgentError::NotReached(_)), "{error:?}");
+        }
+
+        #[tokio::test]
+        async fn the_usual_place_is_the_one_that_is_set() {
+            for unset in [None, Some(PathBuf::new())] {
+                let error = Agent::reach(&AgentPlace::Usual(unset)).await.unwrap_err();
+                assert!(matches!(error, AgentError::NotSet), "{error:?}");
+            }
+            let folder = Folder::new("usual");
+            let stand_in = start(&folder.0, vec![key(1)], Mood::Signs);
+            let usual = AgentPlace::Usual(Some(stand_in.place.clone()));
+            let mut agent = Agent::reach(&usual).await.unwrap();
+            assert_eq!(agent.keys().await.unwrap().len(), 1);
         }
     }
 }

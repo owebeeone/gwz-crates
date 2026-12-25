@@ -11,8 +11,8 @@ use russh::keys::pkcs8::decode_pkcs8;
 use russh::keys::ssh_key::{self, private::KeypairData};
 use russh::keys::{Certificate, Error as LibraryError, PrivateKey, PublicKey};
 
-use crate::Identity;
 use crate::secret::Wiped;
+use crate::{Identity, der};
 
 /// The largest file that is looked into. Keys are far smaller.
 const LIMIT: u64 = 1 << 20;
@@ -103,8 +103,12 @@ fn private(label: &[u8], body: &mut [u8]) -> Result<PrivateKey, KeyFileError> {
     let body = Base64::decode_in_place(body).map_err(|_| KeyFileError::NotAKey)?;
     let key = match label {
         b"OPENSSH PRIVATE KEY" => PrivateKey::from_bytes(body)?,
-        b"RSA PRIVATE KEY" => decode_pkcs8(&rsa_in_pkcs8(body).0, None)?,
-        b"EC PRIVATE KEY" | b"PRIVATE KEY" => decode_pkcs8(body, None)?,
+        b"RSA PRIVATE KEY" => decode_pkcs8(&der::rsa_in_pkcs8(body).0, None)?,
+        b"EC PRIVATE KEY" => decode_pkcs8(body, None)?,
+        b"PRIVATE KEY" => match der::ec_with_named_curve(body) {
+            Some(key) => decode_pkcs8(&key.0, None)?,
+            None => decode_pkcs8(body, None)?,
+        },
         _ => return Err(KeyFileError::Unsupported),
     };
     match key.key_data() {
@@ -112,25 +116,6 @@ fn private(label: &[u8], body: &mut [u8]) -> Result<PrivateKey, KeyFileError> {
         KeypairData::Ed25519(_) | KeypairData::Ecdsa(_) | KeypairData::Rsa(_) => Ok(key),
         _ => Err(KeyFileError::Unsupported),
     }
-}
-
-/// `key`, an RSA key as PKCS#1 has it, in the envelope of PKCS#8. The library
-/// reads PKCS#1 only from text, and leaves copies of that behind.
-fn rsa_in_pkcs8(key: &[u8]) -> Wiped {
-    const VERSION_AND_KIND: &[u8] = &[
-        2, 1, 0, 0x30, 13, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 13, 1, 1, 1, 5, 0,
-    ];
-    let head = |tag, length: usize| {
-        let bytes = length.to_be_bytes();
-        let bytes = &bytes[length.leading_zeros() as usize / 8..];
-        match length {
-            0..128 => vec![tag, length as u8],
-            _ => [&[tag, 0x80 | bytes.len() as u8], bytes].concat(),
-        }
-    };
-    let inner = head(4, key.len());
-    let outer = head(0x30, VERSION_AND_KIND.len() + inner.len() + key.len());
-    Wiped([&outer, VERSION_AND_KIND, &inner, key].concat())
 }
 
 /// The key in the first line that is no comment, as in a `.pub` file.

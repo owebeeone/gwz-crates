@@ -1,13 +1,20 @@
 //! An SSH agent for tests, at a place of its own. It holds throw-away keys and
 //! does as it is told. The tests of `gwz-ssh` use it too.
 
+// Each of the tests that share it needs a part of it.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use aws_lc_rs::digest::{SHA256, digest};
 use russh::keys::ssh_key::Signature;
-use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey};
-use russh::keys::{PrivateKey, PublicKeyBase64, signature::Signer};
+use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
+use russh::keys::ssh_key::public::SkEd25519;
+use russh::keys::{
+    Certificate, HashAlg, PrivateKey, PublicKey, PublicKeyBase64, signature::Signer,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const FAILURE: u8 = 5;
@@ -26,6 +33,10 @@ pub enum Mood {
     SilentWhenAskedToSign,
     /// Lists its keys, and does not sign with them.
     Refuses,
+    /// Lists its keys, and signs so that nobody can use it.
+    SignsNonsense,
+    /// Lists its keys, and ends the conversation when it is asked to sign.
+    LeavesWhenAskedToSign,
     /// Announces more keys than it sends.
     Babbles,
     /// Ends the conversation when it is asked.
@@ -44,8 +55,62 @@ pub fn key(number: u8) -> PrivateKey {
     Ed25519Keypair::from(secret).into()
 }
 
+/// A key as it is listed, and what signs for it.
+#[derive(Clone)]
+pub struct Held {
+    listed: Vec<u8>,
+    key: PrivateKey,
+    /// It is in a device, whose signatures say so.
+    device: bool,
+}
+
+/// What the kinds of security keys that `ssh` makes are for.
+const DEVICE: &str = "ssh:";
+
+impl Held {
+    /// The key `number` as if a security key held it.
+    pub fn in_device(number: u8) -> (Self, PublicKey) {
+        let key = key(number);
+        let public = SkEd25519::new(*key.public_key().key_data().ed25519().unwrap(), DEVICE);
+        let public = PublicKey::from(public);
+        let listed = public.public_key_bytes();
+        let device = true;
+        (
+            Self {
+                listed,
+                key,
+                device,
+            },
+            public,
+        )
+    }
+
+    pub fn certified(key: PrivateKey, certificate: &Certificate) -> Self {
+        let listed = certificate.to_bytes().unwrap();
+        let device = false;
+        Self {
+            listed,
+            key,
+            device,
+        }
+    }
+}
+
+impl From<PrivateKey> for Held {
+    fn from(key: PrivateKey) -> Self {
+        let listed = key.public_key().public_key_bytes();
+        let device = false;
+        Self {
+            listed,
+            key,
+            device,
+        }
+    }
+}
+
 /// Starts one in the runtime this is called in. `folder` is for its socket.
-pub fn start(folder: &Path, keys: Vec<PrivateKey>, mood: Mood) -> StandIn {
+pub fn start(folder: &Path, keys: Vec<impl Into<Held>>, mood: Mood) -> StandIn {
+    let keys: Vec<Held> = keys.into_iter().map(Into::into).collect();
     let asked = Arc::<AtomicUsize>::default();
     let count = Arc::clone(&asked);
     let place = listen(folder, move |line| {
@@ -55,17 +120,18 @@ pub fn start(folder: &Path, keys: Vec<PrivateKey>, mood: Mood) -> StandIn {
     StandIn { place, asked }
 }
 
-async fn serve<L: AsyncRead + AsyncWrite + Unpin>(mut line: L, keys: Vec<PrivateKey>, mood: Mood) {
+async fn serve<L: AsyncRead + AsyncWrite + Unpin>(mut line: L, keys: Vec<Held>, mood: Mood) {
     while let Ok(length) = line.read_u32().await {
         let mut request = vec![0; length as usize];
         if line.read_exact(&mut request).await.is_err() {
             return;
         }
         let answer = match (mood, request[0]) {
-            (Mood::Leaves, _) => return,
+            (Mood::Leaves, _) | (Mood::LeavesWhenAskedToSign, SIGN) => return,
             (Mood::Silent, _) | (Mood::SilentWhenAskedToSign, SIGN) => std::future::pending().await,
             (Mood::Babbles, _) => vec![KEYS, 0, 0, 0, 5, 1],
             (_, LIST) => list(&keys),
+            (Mood::SignsNonsense, SIGN) => vec![SIGNATURE, 0, 0, 0, 9, 1],
             (Mood::Signs, SIGN) => sign(&keys, &request[1..]),
             _ => vec![FAILURE],
         };
@@ -82,17 +148,17 @@ fn put(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend(bytes);
 }
 
-fn list(keys: &[PrivateKey]) -> Vec<u8> {
+fn list(keys: &[Held]) -> Vec<u8> {
     let mut answer = vec![KEYS];
     answer.extend((keys.len() as u32).to_be_bytes());
     for key in keys {
-        put(&mut answer, &key.public_key().public_key_bytes());
+        put(&mut answer, &key.listed);
         put(&mut answer, b"throw-away");
     }
     answer
 }
 
-fn sign(keys: &[PrivateKey], request: &[u8]) -> Vec<u8> {
+fn sign(keys: &[Held], request: &[u8]) -> Vec<u8> {
     let mut rest = request;
     let mut next = || {
         let (length, more) = rest.split_at(4);
@@ -102,15 +168,34 @@ fn sign(keys: &[PrivateKey], request: &[u8]) -> Vec<u8> {
         field
     };
     let (wanted, data) = (next(), next());
-    let found = keys
-        .iter()
-        .find(|key| key.public_key().public_key_bytes() == wanted);
-    let Some(key) = found else {
+    let hash = match rest[3] {
+        2 => Some(HashAlg::Sha256),
+        4 => Some(HashAlg::Sha512),
+        _ => None,
+    };
+    let Some(held) = keys.iter().find(|held| held.listed == wanted) else {
         return vec![FAILURE];
     };
-    let signature: Signature = Signer::sign(key, data);
+    let signature = if held.device {
+        // Touched, and for the seventh time.
+        let proof = [1, 0, 0, 0, 7];
+        let application = digest(&SHA256, DEVICE.as_bytes());
+        let data = digest(&SHA256, data);
+        let signed = [application.as_ref(), &proof, data.as_ref()].concat();
+        let signature: Signature = Signer::sign(&held.key, &signed);
+        let mut blob = Vec::new();
+        put(&mut blob, b"sk-ssh-ed25519@openssh.com");
+        put(&mut blob, signature.as_bytes());
+        [blob, proof.to_vec()].concat()
+    } else {
+        let signature: Signature = match held.key.key_data() {
+            KeypairData::Rsa(key) => Signer::sign(&(key, hash), data),
+            key => Signer::sign(key, data),
+        };
+        signature.try_into().unwrap()
+    };
     let mut answer = vec![SIGNATURE];
-    put(&mut answer, &Vec::<u8>::try_from(signature).unwrap());
+    put(&mut answer, &signature);
     answer
 }
 
