@@ -65,7 +65,7 @@ users = ["gwz-ssh"]
 name = "reach a remote over SSH"
 owner = "gwz-ssh"
 entry = "Ssh"
-users = ["planned: 4.8"]
+users = ["gwz-cli", "gwz-py"]
 
 [[capability]]
 name = "keep and lend connections under a limit"

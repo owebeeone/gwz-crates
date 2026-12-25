@@ -25,8 +25,6 @@ const SERVER_LATE: &str =
     "the server did not answer the sign-in in time; try again, or allow a longer SSH timeout";
 const AGENT_LATE: &str =
     "the SSH agent did not answer in time; it may be waiting for you to allow the use of a key";
-const HINT: &str = "a public repository on GitHub, GitLab or Bitbucket can be cloned without a key, with \
-                    --url-scheme https";
 
 /// How long Git's credential helpers may take for one answer, as for HTTPS: enough to
 /// sign in in a window that they open.
@@ -121,7 +119,6 @@ impl Tried {
         if said.is_empty() {
             said.push("the server ended the sign-in".to_owned());
         }
-        said.push(HINT.to_owned());
         Failure::new(FailureKind::SignInRefused, said.join("; "))
     }
 

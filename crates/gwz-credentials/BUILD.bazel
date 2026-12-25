@@ -2,18 +2,27 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 exports_files(["Cargo.toml"])
 
-# gwz-credentials: a user name and password from Git's credential helpers.
+# gwz-credentials: a user name and password from Git's credential helpers, and SSH identities.
 # Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
 # Its third-party deps come from @gwz_core_crates, the hub of gwz-core, which it is linked with.
+# The feature `agent` is on, which gwz-ssh needs: as in Cargo, the program holds the crate once.
 rust_library(
     name = "gwz_credentials",
     srcs = glob(["src/**/*.rs"]),
+    crate_features = ["agent"],
     crate_root = "src/lib.rs",
     edition = "2024",
     deps = [
         "//gwz-crates/crates/gwz-connect:gwz_connect",
         "//gwz-crates/crates/gwz-process:gwz_process",
+        "@gwz_core_crates//:aws-lc-rs",
+        "@gwz_core_crates//:base64ct",
         "@gwz_core_crates//:cfg-if",
-    ],
+        "@gwz_core_crates//:russh",
+        "@gwz_core_crates//:tokio",
+    ] + select({
+        "@platforms//os:windows": ["@gwz_core_crates//:pageant"],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
 )

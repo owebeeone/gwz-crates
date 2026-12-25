@@ -17,9 +17,12 @@ pub enum FailureKind {
     ConnectionLost,
     /// The server did not accept who we are, or nothing could be offered.
     SignInRefused,
-    /// The server could not prove who it is: an SSH host key that is unknown
-    /// or has changed, or a TLS certificate that is not trusted.
+    /// The server could not prove who it is: an SSH host key that has changed,
+    /// or a TLS certificate that is not trusted.
     ServerIdentity,
+    /// Nobody has said yet whether to trust the server: its SSH host key is not
+    /// known. Once the user has accepted the key, the call can be tried again.
+    UnknownServer,
     /// The server answered and said no to the request.
     ServerRefused,
     /// The two sides did not understand each other: a failed handshake, an

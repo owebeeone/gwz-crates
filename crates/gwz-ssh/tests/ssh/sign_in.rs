@@ -15,7 +15,6 @@ use russh::keys::HashAlg;
 use crate::far::stand_in::{Held, Mood, key, odd_keys};
 use crate::far::{Act, At, Conduct, Far, HOST, address, context, fails, open};
 
-const HINT: &str = "--url-scheme https";
 const SILENCE: Duration = Duration::from_millis(400);
 
 fn holding(name: &str, keys: &[u8], mood: Mood) -> Far {
@@ -77,7 +76,6 @@ fn a_refusal_names_every_key_that_was_offered() {
     for number in [2, 3] {
         assert!(text.contains(&fingerprint(number)), "{text}");
     }
-    assert!(text.contains(HINT), "{text}");
     assert_eq!(
         failure.report().unwrap().identity,
         Some(IdentityKind::Agent)
@@ -89,10 +87,7 @@ fn a_refusal_names_every_key_that_was_offered() {
     );
     assert_eq!(failure.kind(), FailureKind::SignInRefused);
     let text = failure.to_string();
-    assert!(
-        text.contains(&fingerprint(2)) && text.contains(HINT),
-        "{text}"
-    );
+    assert!(text.contains(&fingerprint(2)), "{text}");
 }
 
 /// L24.
@@ -421,7 +416,7 @@ fn a_server_that_takes_only_passwords_gets_the_one_of_the_credential_helper() {
             let failure = fails(&with(&far, reply), &address(port, "/r"));
             assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
             let text = failure.to_string();
-            assert!(text.contains(reason) && text.contains(HINT), "{text}");
+            assert!(text.contains(reason), "{text}");
             assert!(!format!("{text} {failure:?}").contains("marker"));
             let asked = far.questions();
             assert_eq!(asked.lines().count(), 1, "asked once: {asked}");

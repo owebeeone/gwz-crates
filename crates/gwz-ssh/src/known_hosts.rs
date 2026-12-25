@@ -88,16 +88,14 @@ impl KnownHosts {
         if self.listed.iter().any(|(_, listed)| *listed == key) {
             return Ok(());
         }
-        Err(untrusted(match self.listed.is_empty() {
-            true => {
-                "the server's host key is not in known_hosts; connect to it once with ssh, which \
-                 shows the key and asks"
-            }
-            false => {
-                "the server's host key has changed: it is not the one in known_hosts. The server \
-                 has a new key, or another computer answers in its place"
-            }
-        }))
+        if self.listed.is_empty() {
+            let text = "the server's host key is not in known_hosts";
+            return Err(Failure::new(FailureKind::UnknownServer, text));
+        }
+        Err(untrusted(
+            "the server's host key has changed: it is not the one in known_hosts. The server \
+             has a new key, or another computer answers in its place",
+        ))
     }
 }
 

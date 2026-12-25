@@ -38,6 +38,7 @@ mod engine;
 mod known_hosts;
 mod reach;
 mod session;
+mod surroundings;
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -61,8 +62,8 @@ use session::Proof;
 const USER: &str = "git";
 const PORT: u16 = 22;
 
-/// What a program tells [`Ssh`] about its surroundings. The crate reads neither
-/// the environment nor any file but these.
+/// What a program tells [`Ssh`] about its surroundings. The crate reads no file but
+/// these, and the environment only in [`from_environment`](Self::from_environment).
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// The user's home folder, the same that `~/` stands for elsewhere in the program.

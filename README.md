@@ -9,7 +9,7 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 700 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
 | `gwz-credentials` | Getting a user name and password from Git's credential helpers; which SSH keys to offer, from an agent or a key file, and signing with them | Using them; storing them; any protocol; `ssh_config` | 1,500 |
-| `gwz-ssh` | Reaching a remote over SSH: host key, sign-in, running Git's service | Finding settings, `known_hosts` or an agent; Git's own protocol | 2,500 |
+| `gwz-ssh` | Reaching a remote over SSH: host key, sign-in, running Git's service, and the settings that every GWZ program uses for it | Options of a program; `ssh_config`; Git's own protocol | 2,500 |
 | `gwz-pool` | Keeping and lending connections: which one to use, wait for, open or retire | What a connection is; sockets, threads, time | 1,000 |
 
 Dependencies point one way, and nothing here depends on gwz-core:

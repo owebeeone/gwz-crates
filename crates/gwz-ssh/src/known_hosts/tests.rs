@@ -40,8 +40,10 @@ fn answer(known: &KnownHosts) -> &'static str {
     match known.check(&key(1)) {
         Ok(()) => "yes",
         Err(failure) => {
-            assert_eq!(failure.kind(), FailureKind::ServerIdentity);
+            let unlisted = failure.kind() == FailureKind::UnknownServer;
+            assert!(unlisted || failure.kind() == FailureKind::ServerIdentity);
             let text = failure.to_string();
+            assert_eq!(unlisted, text.contains("not in"), "{text}");
             let answers = [
                 ("not in", "unlisted"),
                 ("changed", "changed"),

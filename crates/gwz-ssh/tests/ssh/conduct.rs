@@ -32,7 +32,11 @@ fn a_server_that_is_not_trusted_learns_nothing_about_the_user() {
     ] {
         far.know(&lines);
         let failure = fails(&far.connector(), &address(port, "/r"));
-        assert_eq!(failure.kind(), FailureKind::ServerIdentity, "{lines}");
+        let kind = match lines.is_empty() {
+            true => FailureKind::UnknownServer,
+            false => FailureKind::ServerIdentity,
+        };
+        assert_eq!(failure.kind(), kind, "{lines}");
         assert!(failure.to_string().contains(message), "{failure}");
     }
     let seen = &far.seen;
