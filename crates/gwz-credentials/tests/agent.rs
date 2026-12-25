@@ -13,7 +13,7 @@ use russh::keys::ssh_key::Signature;
 use russh::keys::{HashAlg, signature::Verifier};
 use stand_in::{Mood, key, nowhere, start};
 
-/// A folder that goes with the test. Its name is short, for that of a socket has a limit.
+/// A folder that goes with the test.
 struct Folder(PathBuf);
 
 impl Folder {

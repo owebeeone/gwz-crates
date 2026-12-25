@@ -280,17 +280,32 @@ cfg_if::cfg_if! {
             place
         }
     } else {
+        use std::hash::{DefaultHasher, Hash, Hasher};
         use tokio::net::{UnixListener, UnixStream};
 
-        /// A place where nothing answers.
+        /// A place where nothing answers. It is beside the folder and its name is short,
+        /// however long that of the test is: a socket's path has at most 103 bytes on macOS.
         pub fn nowhere(folder: &Path) -> PathBuf {
-            folder.join("agent")
+            let mut name = DefaultHasher::new();
+            folder.hash(&mut name);
+            std::env::temp_dir().join(format!("gwz-{:x}", name.finish()))
+        }
+
+        /// Removes the socket when nobody listens any more.
+        struct Place(PathBuf);
+
+        impl Drop for Place {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
         }
 
         fn listen(folder: &Path, serve: impl Fn(UnixStream) + Send + 'static) -> PathBuf {
             let place = nowhere(folder);
             let listener = UnixListener::bind(&place).unwrap();
+            let bound = Place(place.clone());
             tokio::spawn(async move {
+                let _bound = bound;
                 while let Ok((line, _)) = listener.accept().await {
                     serve(line);
                 }
