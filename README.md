@@ -6,7 +6,7 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 |---|---|---|---:|
 | `gwz-git-url` | Deciding what kind of address a Git remote is | Any I/O; rewriting between SSH and HTTPS | 400 |
 | `gwz-connect` | The seam: connector and exchange, call context (cancel, deadline), failure kinds | Any protocol or credential; any runtime | 500 |
-| `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 600 |
+| `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 700 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
 | `gwz-credentials` | Getting a user name and password from Git's credential helpers | Using them; storing them; any protocol | 1,500 |
 

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -60,9 +61,10 @@ fn main() {
                 (Shape::Conversation, "child-conversation"),
                 (Shape::Requests, "child-requests"),
             ] {
-                contract(&Through::start(shape, name), &|scene| {
-                    parse(&format!("ssh://h.invalid/kit/{scene}"), Platform::Unix)
-                });
+                let address =
+                    |scene: &str| parse(&format!("ssh://h.invalid/kit/{scene}"), Platform::Unix);
+                let key = Some(Path::new("key"));
+                contract(&Through::start(shape, name), &address, key);
                 println!("the contract holds through {name}");
             }
         }
@@ -198,11 +200,12 @@ fn work_on(
 
 fn open(fake: &Fake, context: &CallContext, body: &[u8]) -> Result<Box<dyn Exchange>, Failure> {
     let limit = std::num::NonZeroUsize::new(number(&body[1..]) as usize);
+    let text = std::str::from_utf8(&body[5..]).expect("a key and an address");
+    let (key, text) = text.split_once('\n').expect("two lines");
     let choice = Choice {
+        identity: (!key.is_empty()).then(|| key.into()),
         per_host: limit,
-        ..Choice::default()
     };
-    let text = std::str::from_utf8(&body[5..]).expect("an address");
     let address = parse(text, Platform::Unix);
     fake.open(context, &address, SERVICES[usize::from(body[0])], &choice)
 }
@@ -284,7 +287,9 @@ impl Connector for Through {
         };
         let limit = choice.per_host.map_or(0, |limit| limit.get() as u32);
         let host = address.host().expect("served");
-        let text = format!("ssh://{host}{}", address.written_path());
+        let key = choice.identity.as_deref().and_then(Path::to_str);
+        let key = key.unwrap_or_default();
+        let text = format!("{key}\nssh://{host}{}", address.written_path());
         let mut body = vec![index(&SERVICES, &service)];
         body.extend(limit.to_le_bytes());
         body.extend(text.as_bytes());

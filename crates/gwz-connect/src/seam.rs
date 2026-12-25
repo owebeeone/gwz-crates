@@ -33,6 +33,8 @@ pub enum Shape {
 }
 
 /// What the caller has settled about reaching a remote. It holds no credential.
+/// The remote's settings for redirects and proxies join it with the first
+/// connector that needs them, the one for HTTPS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     /// The key file that the remote's configuration names. The connector then
@@ -74,7 +76,10 @@ pub struct Report {
     pub transferring: Duration,
 }
 
-/// Reaches remotes. A program builds one and hands it to the core.
+/// Reaches remotes. A program builds one for each operation and hands it to the
+/// core. What the connector learns, such as a credential or where a redirect led,
+/// ends with that operation. Connections may live longer, in a pool that several
+/// connectors share.
 ///
 /// `gwz-connect-testkit` holds the contract as a test: every connector passes
 /// its `contract` function.
@@ -113,8 +118,10 @@ pub trait Connector: Send + Sync {
 ///
 /// After a call fails, or once it is finished, the exchange is over: every
 /// further call fails, and only [`report`](Self::report) and dropping it are
-/// left. Finishing or dropping it gives up its place under the limit at once.
-/// A connection whose exchange was dropped unfinished never serves another.
+/// left. Finishing or dropping it gives up its place under the limit. If the
+/// connection is closed then, it counts until it is closed, and nobody waits for
+/// that but an open that needs the place. A connection whose exchange was dropped
+/// unfinished never serves another.
 pub trait Exchange: Send {
     /// Reads some bytes. `Ok(0)` means that the answer is complete (or `buffer`
     /// empty), never that the connection was lost.
@@ -131,6 +138,10 @@ pub trait Exchange: Send {
     /// Ends the exchange: the caller has all it needs. For a push this returns
     /// only when the server has closed its output, because its hooks may still
     /// be running; after a fetch it need not wait for the server.
+    ///
+    /// **Some of the answer may be unread.** The caller does not always know: Git
+    /// may have what it needs before the answer ends, or give up on it. The
+    /// connection serves another exchange only when nothing is left on it.
     fn finish(&mut self, context: &CallContext) -> Result<(), Failure>;
 
     /// What has happened so far. It is complete once the exchange is over,

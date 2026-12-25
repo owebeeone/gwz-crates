@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CRATES: dict[str, tuple[int, set[str], set[str]]] = {
     "gwz-git-url": (400, set(), set()),
     "gwz-connect": (500, {"gwz-git-url"}, set()),
-    "gwz-connect-testkit": (600, {"gwz-connect", "gwz-git-url"}, set()),
+    "gwz-connect-testkit": (700, {"gwz-connect", "gwz-git-url"}, set()),
     "gwz-process": (1000, {"gwz-connect"}, {"cfg-if", "libc", "rustix", "windows-sys"}),
     "gwz-credentials": (1500, {"gwz-connect", "gwz-process"}, {"cfg-if"}),
 }
