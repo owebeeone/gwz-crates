@@ -8,7 +8,8 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | `gwz-connect` | The seam: connector and exchange, call context (cancel, deadline), failure kinds | Any protocol or credential; any runtime | 500 |
 | `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 700 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
-| `gwz-credentials` | Getting a user name and password from Git's credential helpers | Using them; storing them; any protocol | 1,500 |
+| `gwz-credentials` | Getting a user name and password from Git's credential helpers, and signatures from an SSH agent | Using them; storing them; any protocol | 1,500 |
+| `gwz-ssh` | Reaching a remote over SSH: host key, sign-in, running Git's service | Finding settings, `known_hosts` or an agent; Git's own protocol | 2,500 |
 | `gwz-pool` | Keeping and lending connections: which one to use, wait for, open or retire | What a connection is; sockets, threads, time | 1,000 |
 
 Dependencies point one way, and nothing here depends on gwz-core:
@@ -20,7 +21,9 @@ gwz-git-url  <-  gwz-connect  <-  later crates  <-  gwz-core, gwz-cli, gwz-py
 `gwz-pool` uses `gwz-connect`. `gwz-connect` uses `gwz-git-url`, not the reverse. `gwz-connect-testkit` uses
 both and is only ever a dev-dependency. `gwz-process` uses `gwz-connect`, and is
 the only crate with `unsafe` code. `gwz-credentials` uses `gwz-connect` and
-`gwz-process`.
+`gwz-process`. `gwz-ssh` uses `gwz-git-url`, `gwz-connect` and `gwz-credentials`, whose
+feature `agent` it turns on. Only that feature and `gwz-ssh` bring in an SSH
+library: without them no program links one.
 
 ## Checks
 

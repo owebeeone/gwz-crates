@@ -1,16 +1,28 @@
 [package]
 name = "gwz-credentials"
-description = "Gets a user name and password from Git's credential helpers"
+description = "Gets a user name and password from Git's credential helpers, and signatures from an SSH agent"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The SSH agent. It brings the SSH library with it, which gwz-ssh needs and who
+# only asks credential helpers does not: gwz-ssh turns it on.
+agent = ["dep:aws-lc-rs", "dep:russh", "dep:tokio"]
+
 [dependencies]
+# For its feature only: without it a build on Windows needs NASM installed.
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"], optional = true }
 cfg-if = "1"
 gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
 gwz-process = { version = "0.1.0", path = "../gwz-process" }
+russh = { version = "0.67.1", optional = true }
+tokio = { version = "1", features = ["net"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]
 workspace = true
@@ -19,3 +31,7 @@ workspace = true
 [[example]]
 name = "credential-actor"
 path = "tests/programs/credential_actor.rs"
+
+[[test]]
+name = "agent"
+required-features = ["agent"]

@@ -1,0 +1,26 @@
+[package]
+name = "gwz-ssh"
+description = "Reaches Git remotes over SSH for GWZ, checking the host key and signing in with an SSH agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Hashed host names. The feature lets a build on Windows do without NASM installed.
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
+base64ct = { version = "1", features = ["alloc"] }
+cfg-if = "1"
+gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+gwz-credentials = { version = "0.1.0", path = "../gwz-credentials", features = ["agent"] }
+gwz-git-url = { version = "0.1.0", path = "../gwz-git-url" }
+russh = "0.67.1"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+gwz-connect-testkit = { path = "../gwz-connect-testkit" }
+tokio = { version = "1", features = ["io-util", "rt-multi-thread"] }
+
+[lints]
+workspace = true

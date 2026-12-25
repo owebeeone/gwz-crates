@@ -4,6 +4,9 @@
 //! order and with what, is what plain Git does with the user's system and
 //! global settings. The settings of a repository are never read. Nothing is
 //! stored or erased: there is no `approve` and no `reject`.
+//!
+//! With the feature `agent`, `Agent` lists the keys of an SSH agent and signs
+//! with them.
 
 mod address;
 mod error;
@@ -15,6 +18,14 @@ use gwz_process::{ProcessError, Program};
 
 pub use error::HelperError;
 pub use secret::{Answer, Secret};
+
+cfg_if::cfg_if! {
+    if #[cfg(feature = "agent")] {
+        mod agent;
+
+        pub use agent::{Agent, AgentError};
+    }
+}
 
 /// The most Git and a helper may write to one stream.
 const OUTPUT_LIMIT: usize = 4 << 20;

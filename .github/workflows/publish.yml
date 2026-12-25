@@ -21,6 +21,7 @@ on:
           - gwz-process
           - gwz-credentials
           - gwz-pool
+          - gwz-ssh
       dry_run:
         description: Dry run (upload nothing)
         required: true

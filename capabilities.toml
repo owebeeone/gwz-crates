@@ -35,7 +35,7 @@ users = ["gwz-core", "gwz-cli"]
 name = "test that a connector keeps its contract"
 owner = "gwz-connect-testkit"
 entry = "contract"
-users = ["planned: 4.7"]
+users = ["gwz-ssh"]
 
 [[capability]]
 name = "stand in for a connector in a test"
@@ -54,6 +54,18 @@ name = "get a user name and password from Git's credential helpers"
 owner = "gwz-credentials"
 entry = "fill"
 users = ["gwz-core"]
+
+[[capability]]
+name = "sign with an SSH agent"
+owner = "gwz-credentials"
+entry = "Agent"
+users = ["gwz-ssh"]
+
+[[capability]]
+name = "reach a remote over SSH"
+owner = "gwz-ssh"
+entry = "Ssh"
+users = ["planned: 4.8"]
 
 [[capability]]
 name = "keep and lend connections under a limit"

@@ -88,6 +88,7 @@ impl std::error::Error for Problem {}
 #[derive(Clone, PartialEq, Eq)]
 pub struct Address {
     kind: Kind,
+    user: Option<String>,
     host: Option<String>,
     port: Option<u16>,
     path: String,
@@ -108,6 +109,12 @@ impl Address {
     /// The form of the address.
     pub fn kind(&self) -> &Kind {
         &self.kind
+    }
+
+    /// The user name in an address served over SSH or `git://`, decoded, without
+    /// a password that follows it. That of an HTTP address is not told.
+    pub fn user(&self) -> Option<&str> {
+        self.user.as_deref()
     }
 
     /// The host of a network address: lowercase, decoded, without brackets.
@@ -158,6 +165,7 @@ impl Address {
 pub fn parse(text: &str, platform: Platform) -> Address {
     let mut address = Address {
         kind: Kind::Local,
+        user: None,
         host: None,
         port: None,
         path: String::new(),
@@ -166,6 +174,7 @@ pub fn parse(text: &str, platform: Platform) -> Address {
     };
     if let Err(problem) = read(text, platform, &mut address) {
         address.kind = Kind::Invalid(problem);
+        address.user = None;
         address.host = None;
         address.port = None;
         address.path.clear();
@@ -279,7 +288,7 @@ fn read_url(
     Ok(())
 }
 
-/// Host and port of an SSH, scp-form or `git://` authority.
+/// User, host and port of an SSH, scp-form or `git://` authority.
 fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
     if authority.chars().any(char::is_control) {
         return Err(Problem::ControlCharacter);
@@ -312,6 +321,8 @@ fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
     if user.starts_with('-') || host.starts_with('-') {
         return Err(Problem::BadHost);
     }
+    let name = user.split(':').next().filter(|name| !name.is_empty());
+    address.user = name.map(str::to_owned);
     set_host(host, port, address)
 }
 

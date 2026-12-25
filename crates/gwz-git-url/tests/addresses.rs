@@ -433,3 +433,31 @@ fn debug_and_problems_never_repeat_the_text() {
         &Kind::Invalid(Problem::Empty)
     );
 }
+
+#[test]
+fn the_user_is_told_and_never_the_password() {
+    for (text, user, password) in [
+        ("ssh://git@h.invalid/r", Some("git"), false),
+        ("ssh://h.invalid/r", None, false),
+        ("ssh://@h.invalid/r", None, false),
+        ("ssh://u:marker@h.invalid/r", Some("u"), true),
+        ("ssh://u%3Amarker@h.invalid/r", Some("u"), true),
+        ("ssh://u:a@marker@h.invalid/r", Some("u"), true),
+        ("ssh://:marker@h.invalid/r", None, true),
+        ("ssh://a%20b@[::1]:22/r", Some("a b"), false),
+        ("git@h.invalid:r", Some("git"), false),
+        ("h.invalid:r@x", None, false),
+        ("DOMAIN\\me@h.invalid:r", Some("DOMAIN\\me"), false),
+        ("me@[h.invalid:22]:r", Some("me"), false),
+        ("[me@h.invalid]:r", Some("me"), false),
+        ("ssh://u:marker@h.invalid:x/r", None, true),
+        ("https://u:marker@h.invalid/r", None, true),
+        ("/a/u@h", None, false),
+    ] {
+        let address = parse(text, Platform::Unix);
+        assert_eq!(address.user(), user, "{text}");
+        assert_eq!(address.has_password(), password, "{text}");
+        let shown = format!("{address:?} {} {:?}", address.path(), address.host());
+        assert!(!shown.contains("marker"), "{text}: {shown}");
+    }
+}
