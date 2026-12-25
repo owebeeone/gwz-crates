@@ -23,7 +23,8 @@ fn untrusted(text: &str) -> Failure {
 impl KnownHosts {
     /// Reads what `file` says about `host`, by `[host]:port` or by the host alone,
     /// whatever the port. As in every release so far, a line with a pattern or for
-    /// a certificate authority names nobody. A line that makes no sense is skipped.
+    /// a certificate authority names nobody. But a key that is revoked for a pattern
+    /// is refused everywhere. A line that makes no sense is skipped.
     pub(crate) fn read(file: &Path, host: &str, port: u16) -> Result<Self, Failure> {
         let text = match fs::read(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -41,7 +42,9 @@ impl KnownHosts {
             else {
                 continue;
             };
-            if line.starts_with('#') || !names.iter().any(|name| names_host(hosts, name)) {
+            let everywhere = bad.is_some() && hosts.contains(['*', '?']);
+            let named = everywhere || names.iter().any(|name| names_host(hosts, name));
+            if line.starts_with('#') || !named {
                 continue;
             }
             match bad {
@@ -114,6 +117,7 @@ fn names_host(hosts: &str, name: &str) -> bool {
 }
 
 /// An IPv6 address, which can be written in several ways, and what follows it.
+/// GWZ 1.0.22 took them for the same too.
 fn ipv6(name: &str) -> Option<(Ipv6Addr, &str)> {
     let bracketed = name.strip_prefix('[').and_then(|name| name.split_once(']'));
     let (ip, port) = bracketed.unwrap_or((name, ""));

@@ -4,6 +4,14 @@ use gwz_connect::{Failure, FailureKind, Service};
 /// four are quotation marks to PowerShell.
 const STEER_WINDOWS: &str = "&|<>^\"%'\u{2018}\u{2019}\u{201a}\u{201b}";
 
+/// Whether a server runs on Windows, by what it calls itself: OpenSSH says
+/// `for_Windows`, Bitvise's server `WinSSHD`. One that does not tell passes for a
+/// Unix server.
+pub(crate) fn on_windows(name: &[u8]) -> bool {
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    name.contains("windows") || name.contains("winsshd")
+}
+
 /// The command that starts `service` for the repository at `path`.
 ///
 /// The server gives it to the user's shell, so the path is quoted as Git does it,

@@ -1,6 +1,6 @@
 use gwz_connect::{FailureKind, Service};
 
-use super::line;
+use super::{line, on_windows};
 
 #[test]
 fn it_is_what_git_sends() {
@@ -30,6 +30,20 @@ fn it_is_what_git_sends() {
             let expected = expected.map(|quoted| format!("git-upload-pack {quoted}"));
             assert_eq!(found, expected, "{path}, on Windows: {is_windows}");
         }
+    }
+}
+
+#[test]
+fn a_server_on_windows_is_known_by_what_it_calls_itself() {
+    for (name, windows) in [
+        ("SSH-2.0-OpenSSH_for_Windows_9.5", true),
+        (
+            "SSH-2.0-9.42 FlowSsh: Bitvise SSH Server (WinSSHD) 9.42",
+            true,
+        ),
+        ("SSH-2.0-OpenSSH_10.0p2 Debian-7", false),
+    ] {
+        assert_eq!(on_windows(name.as_bytes()), windows, "{name}");
     }
 }
 

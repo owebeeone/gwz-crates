@@ -110,6 +110,19 @@ fn it_gives_the_answers_of_the_release_before() {
             "revoked",
         ),
         (format!("@revoked {port} {other}\n{port} {right}\n"), "yes"),
+        (format!("@revoked * {right}\n{port} {right}\n"), "revoked"),
+        (
+            format!("{port} {right}\n@revoked x,*.invalid {right}\n"),
+            "revoked",
+        ),
+        // Whether or not the pattern fits: a key that is revoked somewhere is no
+        // good here.
+        (
+            format!("@revoked other.? {right}\n{port} {right}\n"),
+            "revoked",
+        ),
+        (format!("@revoked * {other}\n{port} {right}\n"), "yes"),
+        (format!("@revoked other {right}\n{port} {right}\n"), "yes"),
     ];
     for (text, expected) in &rows {
         let known = read("rows", Some(text.as_bytes()), "h.invalid", 2222);
@@ -121,6 +134,8 @@ fn it_gives_the_answers_of_the_release_before() {
     assert_eq!(answer(&known), "yes", "text that is not UTF-8");
 }
 
+/// As in the release before, by running it on 2026-12-26. OpenSSH's own programs
+/// compare the text.
 #[test]
 fn an_ipv6_address_matches_however_it_is_written() {
     let right = words(1);

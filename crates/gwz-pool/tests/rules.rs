@@ -371,6 +371,61 @@ fn l14a_a_host_that_refuses_for_load_gets_fewer_for_a_while() {
     assert_eq!(world.opening(), more);
 }
 
+/// Until one of the others has signed in, nobody can tell a host that refuses for
+/// load from one that is down. So nobody fails, however long that takes.
+#[test]
+fn l14a_a_host_that_refuses_for_load_while_others_sign_in_is_not_down() {
+    for kind in [FailureKind::Busy, FailureKind::Unreachable] {
+        let mut world = World::new();
+        let git = key("host", "a");
+        let mut all: Vec<usize> = (0..32).map(|_| world.borrow(&git, 32)).collect();
+        world.all_fail(&all[10..], kind);
+        for _ in 0..8 {
+            world.pass(secs(1) / 2);
+            assert_eq!(world.opening(), all[..10]);
+            world.pass(secs(1) / 2);
+            assert_eq!(world.opening(), all[..11], "one tries for all");
+            world.fails(all[10], kind);
+        }
+        all.push(world.borrow(&git, 32));
+        assert_eq!(
+            world.waiting(),
+            all[10..],
+            "nobody fails, not even a new one"
+        );
+        for borrower in &all[..10] {
+            world.opens(*borrower);
+        }
+        world.all_fail(&world.opening(), kind);
+        for borrower in &all {
+            assert!(matches!(world.doing(*borrower), Doing::Has(_)));
+            world.cleans(*borrower);
+        }
+        assert_eq!(world.hub.lock().opened, 10, "ten serve them all");
+    }
+}
+
+/// When the others fail too, the host is down as soon as two tries say so.
+#[test]
+fn l14a_a_host_that_nobody_can_sign_in_to_is_down_after_two_retests() {
+    let mut world = World::new();
+    let git = key("host", "a");
+    let all: Vec<usize> = (0..8).map(|_| world.borrow(&git, 8)).collect();
+    world.all_fail(&all[2..], FailureKind::Busy);
+    world.pass(secs(1));
+    world.fails(all[2], FailureKind::Busy);
+    world.all_fail(&all[..2], FailureKind::Busy);
+    for pause in [1, 2] {
+        assert_eq!(world.waiting(), all);
+        world.pass(secs(pause));
+        assert_eq!(world.opening(), all[..1]);
+        world.fails(all[0], FailureKind::Busy);
+    }
+    for borrower in &all {
+        assert_eq!(world.doing(*borrower), Doing::Failed(FailureKind::Busy));
+    }
+}
+
 /// The limit is for the host and user, so what is open on another port counts.
 #[test]
 fn l14a_a_refusal_lowers_the_limit_to_all_that_work() {

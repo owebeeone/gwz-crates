@@ -51,6 +51,8 @@ pub enum At {
 pub enum Act {
     Hang,
     Lose,
+    /// End it before saying hello, as `sshd` does beyond its `MaxStartups`.
+    Full,
     /// Say hello, and then nothing that makes sense.
     Babble,
     Refuse,
@@ -207,7 +209,7 @@ fn stage(script: &Script, scene: &str) -> Conduct {
         Step::Hang => (At::Exec, Act::Hang),
         Step::Fail(kind) => match kind {
             FailureKind::TimedOut => (At::Accept, Act::Hang),
-            FailureKind::ConnectionLost => (At::Accept, Act::Lose),
+            FailureKind::ConnectionLost => (At::SignIn, Act::Lose),
             FailureKind::Protocol => (At::Accept, Act::Babble),
             FailureKind::Busy => (At::SignIn, Act::Busy),
             FailureKind::SignInRefused => (At::SignIn, Act::Refuse),
@@ -269,6 +271,10 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
     let _ = socket.set_nodelay(true);
     match (conduct.at, conduct.act) {
         (At::Accept, Act::Lose) => return,
+        (At::Accept, Act::Full) => {
+            let _ = socket.write_all(b"Exceeded MaxStartups\r\n").await;
+            return;
+        }
         (At::Accept, Act::Babble) => {
             let _ = socket
                 .write_all(b"SSH-2.0-far\r\nand then no SSH at all")
@@ -356,7 +362,7 @@ impl Guest {
                 }
                 return false;
             }
-            Act::Lose => self.line.lose(),
+            Act::Lose | Act::Full => self.line.lose(),
             act @ (Act::Busy | Act::Goodbye) => {
                 let line = Arc::clone(&self.line);
                 let reason = match act {

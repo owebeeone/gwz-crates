@@ -76,8 +76,8 @@ impl<O: Opener> DerefMut for Lease<O> {
 impl<O: Opener> Drop for Lease<O> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
-            self.shared.change(|book, _| book.closing(self.place));
             let place = Place::new(&self.shared, self.place);
+            self.shared.change(|book, _| book.closing(self.place));
             self.shared.opener.close(connection, place);
         }
     }

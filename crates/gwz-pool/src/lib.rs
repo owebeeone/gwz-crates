@@ -68,17 +68,22 @@ pub trait Opener: Send + Sync + 'static {
     /// then depends on the kind of the failure:
     ///
     /// - `Unreachable` and `Busy`: it tries again. See [`Rules::retest`].
-    /// - `TimedOut`: this borrower fails, and the host counts as down.
+    /// - `TimedOut`: this borrower fails, and the host counts as down. So this is
+    ///   only for a host that did not answer when it was connected to. An agent or
+    ///   a sign-in that takes too long needs another kind.
     /// - Any other: this borrower fails.
     fn open(&self, key: &Key, context: &CallContext) -> Result<Self::Connection, Failure>;
 
     /// Begins to close `connection` and returns at once. `place` is its place
     /// under the limit: drop it when the connection is closed, however that
     /// went, and never keep it for good.
+    ///
+    /// It must not panic. A panic reaches whoever uses the pool at the time.
     fn close(&self, connection: Self::Connection, place: Place);
 }
 
-/// The times a [`Pool`] keeps to.
+/// The times a [`Pool`] keeps to. More than 100 years count as 100 years, so
+/// `Duration::MAX` says "never".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
     /// How long a connection may be idle: 60 s.
@@ -91,7 +96,9 @@ pub struct Rules {
     pub finishing: Duration,
     /// The time to the first new try after a host could not be reached: 1 s, and
     /// twice that to the second. Only one borrower tries, and the others wait
-    /// for its result. After the second they fail together.
+    /// for its result. After the second they fail together. A try that is refused
+    /// while others are still connecting or signing in does not count, and the
+    /// next one follows after the same time.
     pub retest: Duration,
     /// How long borrowers fail at once after that: 5 s, so that those next in
     /// line do not each try a dead host again.
@@ -99,6 +106,23 @@ pub struct Rules {
     /// When a host refuses a connection while it serves others, it gets no more
     /// than those for this time: 60 s.
     pub lowered: Duration,
+}
+
+impl Rules {
+    /// With no time so long that the clock cannot tell its end.
+    fn bounded(mut self) -> Self {
+        for time in [
+            &mut self.idle,
+            &mut self.age,
+            &mut self.finishing,
+            &mut self.retest,
+            &mut self.down,
+            &mut self.lowered,
+        ] {
+            *time = Duration::from_secs(100 * 365 * 24 * 3600).min(*time);
+        }
+        self
+    }
 }
 
 impl Default for Rules {

@@ -235,6 +235,10 @@ impl<C> Book<C> {
             }
             return again;
         }
+        let others = self
+            .places
+            .values()
+            .any(|held| matches!(held.state, State::Opening) && held.key.same_server(&key));
         let known = self.down.iter_mut().find(|d| d.key.same_server(&key));
         let Some(down) = known else {
             self.down.push(Down {
@@ -247,7 +251,13 @@ impl<C> Book<C> {
             return again;
         };
         // Tries that began before the first one failed say nothing new.
-        if born > down.since {
+        if born <= down.since {
+            return again && down.retests < RETESTS;
+        }
+        if again && others {
+            // Perhaps it is only the load of those who still sign in.
+            down.next = now + self.rules.retest;
+        } else {
             (down.kind, down.since) = (kind, now);
             down.retests += 1;
             down.next = now

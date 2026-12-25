@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,6 +36,8 @@ struct Counter {
     made: Arc<AtomicUsize>,
     /// What the next open does instead of working.
     trouble: Arc<Mutex<Option<Option<FailureKind>>>>,
+    /// Whether the next close panics.
+    slips: Arc<AtomicBool>,
 }
 
 impl Opener for Counter {
@@ -61,14 +63,22 @@ impl Opener for Counter {
     }
 
     fn close(&self, _: (usize, Key), place: Place) {
+        assert!(
+            !self.slips.swap(false, Ordering::SeqCst),
+            "expected by this test"
+        );
         self.open.fetch_sub(1, Ordering::SeqCst);
         drop(place);
     }
 }
 
 fn pool() -> (Counter, Arc<Pool<Counter>>) {
+    pool_with(Rules::default())
+}
+
+fn pool_with(rules: Rules) -> (Counter, Arc<Pool<Counter>>) {
     let counter = Counter::default();
-    let pool = Pool::new(counter.clone(), SystemClock, Rules::default());
+    let pool = Pool::new(counter.clone(), SystemClock, rules);
     (counter, Arc::new(pool))
 }
 
@@ -194,6 +204,70 @@ fn an_open_that_fails_or_panics_gives_its_place_back() {
     assert_eq!((report.attempts, report.connecting), (1, SOON));
     let lease = pool.borrow(&key("a"), ONE, &unbounded()).expect("free");
     assert!(!lease.report().reused);
+}
+
+/// It must not, but if it does, then no place is lost for good.
+#[test]
+fn a_close_that_panics_gives_every_place_back() {
+    let idle = SOON / 2;
+    let (counter, pool) = pool_with(Rules {
+        idle,
+        ..Rules::default()
+    });
+    let four = NonZeroUsize::new(4).expect("four");
+    let borrow = || {
+        let context = unbounded().with_deadline(Instant::now() + SOON * 5);
+        pool.borrow(&key("a"), four, &context)
+    };
+    let slips = |act: &dyn Fn()| {
+        thread::sleep(idle);
+        counter.slips.store(true, Ordering::SeqCst);
+        assert!(catch_unwind(AssertUnwindSafe(act)).is_err());
+    };
+    let all = || (0..4).map(|_| borrow().expect("a place")).collect();
+    let leases: Vec<_> = all();
+    leases.into_iter().for_each(|lease| lease.clean());
+    slips(&|| drop(borrow()));
+    // One that is dropped while the others are due.
+    let mut leases: Vec<_> = all();
+    let last = Mutex::new(leases.pop());
+    leases.into_iter().for_each(|lease| lease.clean());
+    slips(&|| drop(last.lock().expect("no panic while locked").take()));
+    let _: Vec<_> = all();
+}
+
+#[test]
+fn a_time_without_an_end_is_a_long_one() {
+    let long = Duration::MAX;
+    let (counter, pool) = pool_with(Rules {
+        idle: long,
+        age: long,
+        finishing: long,
+        retest: long,
+        down: long,
+        lowered: long,
+    });
+    let two = NonZeroUsize::new(2).expect("two");
+    let context = || unbounded().with_deadline(Instant::now() + SOON);
+    let next = |kind| *counter.trouble.lock().expect("no panic") = Some(Some(kind));
+    let borrow = |key: &Key| pool.borrow(key, two, &context());
+    let lease = borrow(&key("a")).expect("free");
+    lease.finishing();
+    assert_eq!(
+        borrow(&key("a")).expect_err("waits").kind(),
+        FailureKind::TimedOut
+    );
+    next(FailureKind::Busy);
+    assert!(borrow(&key("b")).is_err(), "no room for a second one");
+    lease.clean();
+    borrow(&key("a")).expect("idle").clean();
+    assert!(pool.tend() > Instant::now() + SOON * 1000);
+    let other = Key {
+        host: "other".into(),
+        ..key("a")
+    };
+    next(FailureKind::Unreachable);
+    assert!(borrow(&other).is_err(), "the next try never comes");
 }
 
 /// Nothing keeps the pool alive once it and its leases are gone.

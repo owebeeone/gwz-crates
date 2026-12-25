@@ -42,11 +42,16 @@ impl<O: Opener> Shared<O> {
         let result = change(&mut book, now);
         let effects = book.settle(now);
         drop(book);
+        // First of all, so that no panic in what follows loses a place.
+        let close = effects.close.into_iter();
+        let close: Vec<_> = close
+            .map(|(place, connection)| (connection, Place::new(self, place)))
+            .collect();
         for wake in effects.wake {
             wake.cancel();
         }
-        for (place, connection) in effects.close {
-            self.opener.close(connection, Place::new(self, place));
+        for (connection, place) in close {
+            self.opener.close(connection, place);
         }
         result
     }
@@ -102,7 +107,7 @@ impl<O: Opener> Pool<O> {
             shared: Arc::new(Shared {
                 opener,
                 clock: Box::new(clock),
-                book: Mutex::new(Book::new(rules)),
+                book: Mutex::new(Book::new(rules.bounded())),
             }),
         }
     }
@@ -146,12 +151,9 @@ impl<O: Opener> Pool<O> {
         context.check()?;
         let (shared, key, limit) = (&self.shared, Arc::new(key.clone()), limit.get());
         let mut since = shared.clock.now();
-        let borrower = shared.change(|book, _| {
-            let borrower = book.number();
-            book.join(borrower, &key, limit);
-            borrower
-        });
+        let borrower = shared.lock().number();
         let queued = Queued { shared, borrower };
+        shared.change(|book, _| book.join(borrower, &key, limit));
         loop {
             let grant = queued.wait(context);
             *waiting += shared.clock.now().saturating_duration_since(since);

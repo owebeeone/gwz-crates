@@ -23,6 +23,10 @@ fn a_server_that_is_not_trusted_learns_nothing_about_the_user() {
         (String::new(), "is not in known_hosts"),
         (format!("[{HOST}]:{port} {other}\n"), "has changed"),
         (format!("@revoked {HOST} {right}\n"), "as revoked"),
+        (
+            format!("{HOST} {right}\n@revoked * {right}\n"),
+            "as revoked",
+        ),
         // The server has no key of the only kind that is listed.
         (format!("{HOST} ssh-rsa AAAA\n"), "no host key of a kind"),
     ] {
@@ -32,7 +36,7 @@ fn a_server_that_is_not_trusted_learns_nothing_about_the_user() {
         assert!(failure.to_string().contains(message), "{failure}");
     }
     let seen = &far.seen;
-    assert_eq!(seen.connections.load(Ordering::SeqCst), 4);
+    assert_eq!(seen.connections.load(Ordering::SeqCst), 5);
     assert_eq!(
         seen.sign_ins.load(Ordering::SeqCst),
         0,
@@ -56,8 +60,9 @@ fn a_refusal_is_told_from_a_loss() {
     use FailureKind::{Busy, ConnectionLost, ServerRefused, SignInRefused};
     let far = good("loss");
     for (at, act, kind) in [
-        (At::Accept, Act::Lose, ConnectionLost),
-        (At::Greeting, Act::Lose, ConnectionLost),
+        (At::Accept, Act::Lose, Busy),
+        (At::Accept, Act::Full, Busy),
+        (At::Greeting, Act::Lose, Busy),
         (At::SignIn, Act::Lose, ConnectionLost),
         (At::SignIn, Act::Refuse, SignInRefused),
         (At::SignIn, Act::Goodbye, SignInRefused),
@@ -126,6 +131,8 @@ fn what_it_cannot_do_yet_is_refused_before_a_connection() {
     let with_password = format!("ssh://me:marker@{HOST}:{port}/r");
     let plain = format!("ssh://me@{HOST}:{port}/r");
     refuse(&connector, &with_password, &any, "password");
+    let with_brackets = format!("[me:marker@{HOST}:{port}]:/r");
+    refuse(&connector, &with_brackets, &any, "password");
     refuse(&connector, &plain, &chosen, "key file");
     let without = Ssh::new(Settings {
         known_hosts: far.folder.join("known_hosts"),

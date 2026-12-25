@@ -143,7 +143,7 @@ impl Address {
         matches!(self.kind, Kind::Local | Kind::File).then_some(self.path.as_str())
     }
 
-    /// True when a URL carries a password, even an empty or unusable one.
+    /// True when the address carries a password, even an empty or unusable one.
     pub fn has_password(&self) -> bool {
         self.password
     }
@@ -317,6 +317,8 @@ fn set_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
             _ => (user, server, ""),
         },
     };
+    // Also for `[user:password@host]:path`, which is no URL.
+    address.password |= user.contains(':');
     // A leading dash would be read as an option by an SSH program.
     if user.starts_with('-') || host.starts_with('-') {
         return Err(Problem::BadHost);

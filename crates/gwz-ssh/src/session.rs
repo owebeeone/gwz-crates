@@ -53,7 +53,7 @@ pub(crate) fn connect(
         // Else each small request waits for the answer to the packet before it.
         socket.set_nodelay(true).map_err(unreachable)?;
         let handle = client::connect_stream(Arc::new(config), socket, server).await;
-        handle.map_err(End::failure)
+        handle.map_err(End::connect_failure)
     })??;
     Ok(Session {
         engine,
@@ -182,8 +182,7 @@ impl client::Handler for Server {
         _: &russh::Names,
         session: &mut client::Session,
     ) -> Result<(), End> {
-        let name = String::from_utf8_lossy(session.remote_sshid());
-        let windows = name.to_ascii_lowercase().contains("windows");
+        let windows = command::on_windows(session.remote_sshid());
         self.seen.windows.store(windows, Ordering::Relaxed);
         Ok(())
     }
@@ -264,6 +263,18 @@ impl End {
             Self::Goodbye(_) => Failure::new(kind, text),
             Self::Broke(error) => Failure::new(kind, text).with_source(error),
         }
+    }
+
+    /// The same until the key exchange is over. A server that has too many
+    /// connections ends some there, often without a reason, as `sshd` does. So a
+    /// loss can be tried again.
+    fn connect_failure(self) -> Failure {
+        let failure = self.failure();
+        if failure.kind() != FailureKind::ConnectionLost {
+            return failure;
+        }
+        let text = "the server ended the connection before the sign-in; it may have too many";
+        Failure::new(FailureKind::Busy, text).with_source(failure)
     }
 
     /// The same during the sign-in. There a server that says goodbye refuses, as
