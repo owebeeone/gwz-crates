@@ -22,7 +22,8 @@
 //! offered if the address has a password, or if it has a user name and the server takes
 //! Basic too; nor through a proxy that passes `http://` requests on, which may share a
 //! connection between people. A server that refuses the session ends the call: no helper
-//! is asked then, and nothing weaker tried.
+//! is asked then, and nothing weaker tried; the failure says that a user name in the
+//! address has the helper asked instead.
 //!
 //! The sign-in is to `HTTP/` and the host, without a port. Over `https` it is tied to the
 //! server's certificate (`tls-server-end-point` of RFC 5929), so a server that checks this

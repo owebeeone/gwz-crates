@@ -92,7 +92,10 @@ impl Token {
                 "the server refused the user name and password in the address".to_owned()
             }
             IdentityKind::Session => {
-                "the server refused the account that you are signed in to Windows with".to_owned()
+                "the server refused the account that you are signed in to Windows with; if it takes \
+                 a password too, put your user name in the address, as in https://NAME@HOST/, \
+                 and the Git credential helper is asked for it"
+                    .to_owned()
             }
             _ => HelperError::Refused.to_string(),
         };
