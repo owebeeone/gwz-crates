@@ -40,7 +40,8 @@ fn basic_is_found_among_what_a_server_offers() {
             let value = HeaderValue::from_bytes(value.as_bytes()).unwrap();
             headers.append(WWW_AUTHENTICATE, value);
         }
-        assert_eq!(offers_basic(&headers), offered, "{values:?}");
+        let found = offers(&headers, "Basic").next();
+        assert_eq!(found.is_some(), offered, "{values:?}");
     }
 }
 
@@ -68,4 +69,15 @@ fn a_proxy_is_signed_in_to_with_basic() {
         assert_eq!(value.to_str().unwrap(), expected);
         assert!(!format!("{value:?}").contains(&expected[6..]));
     }
+}
+
+#[test]
+fn what_a_server_sends_is_read_back() {
+    for bytes in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0, 255, 16, 131]] {
+        let mut text = Vec::new();
+        encode(bytes, &mut text);
+        assert_eq!(decode(&text).as_deref(), Some(bytes));
+    }
+    assert_eq!(decode(b"YW Jj"), None);
+    assert_eq!(decode("für".as_bytes()), None);
 }

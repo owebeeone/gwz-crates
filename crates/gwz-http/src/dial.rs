@@ -12,13 +12,14 @@ use gwz_pool::{Key, Opener, Place};
 use gwz_proxy::Hop;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::net::TcpStream;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use tokio_rustls::TlsConnector;
 
 use crate::link::{Conn, Stream, Watched};
+use crate::session::Signed;
 use crate::tls::{self, Trust};
 use crate::{Limits, Settings, reach, tunnel};
 
@@ -167,20 +168,23 @@ fn watched(inner: Box<dyn Stream>, stall: &Arc<Stall>) -> Watched {
     }
 }
 
-/// TLS on `stream`, with a certificate for `host`.
+/// TLS on `stream`, with a certificate for `host`, which is given too.
 async fn encrypt(
     stream: Watched,
     host: &str,
     trust: &Trust,
     stall: &Arc<Stall>,
-) -> Result<Watched, Failure> {
+) -> Result<(Watched, Option<CertificateDer<'static>>), Failure> {
     let name = ServerName::try_from(host.to_owned()).map_err(|_| {
         let text = "the address has a host name that no certificate can be for";
         Failure::new(FailureKind::ServerIdentity, text)
     })?;
     let connector = TlsConnector::from(trust.config()?);
     let secured = connector.connect(name, stream).await;
-    Ok(watched(Box::new(secured.map_err(tls::failed)?), stall))
+    let secured = secured.map_err(tls::failed)?;
+    let shown = secured.get_ref().1.peer_certificates();
+    let shown = shown.and_then(|shown| shown.first()).cloned();
+    Ok((watched(Box::new(secured), stall), shown))
 }
 
 /// TCP to the first of `host`'s addresses that answers.
@@ -245,7 +249,7 @@ async fn dial(
     if let Some(hop) = via {
         if hop.secure {
             let encrypted = encrypt(stream, &hop.host, &route.trust, &stall).await;
-            stream = encrypted.map_err(|failure| of_proxy(as_proxy(failure), hop))?;
+            (stream, _) = encrypted.map_err(|failure| of_proxy(as_proxy(failure), hop))?;
         }
         if route.secure {
             let authority = match host.contains(':') {
@@ -257,8 +261,9 @@ async fn dial(
                 .map_err(|failure| of_proxy(failure, hop))?;
         }
     }
+    let mut certificate = None;
     if route.secure {
-        stream = encrypt(stream, host, &route.trust, &stall).await?;
+        (stream, certificate) = encrypt(stream, host, &route.trust, &stall).await?;
     }
     let heard = Arc::new(AtomicU64::new(0));
     stream.heard = Arc::clone(&heard);
@@ -277,6 +282,8 @@ async fn dial(
         stall,
         heard,
         deaf,
+        certificate,
+        signed: Signed::No,
         connecting: Default::default(),
     })
 }

@@ -13,7 +13,7 @@ include.workspace = true
 cfg-if = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials"] }
 
 # As the workspace, but the Windows module may allow unsafe code, each with its reason.
 [lints.rust]

@@ -30,6 +30,8 @@ pub struct Request {
     /// The lines below that, as sent.
     pub head: String,
     pub body: Vec<u8>,
+    /// Which connection it came over: the first that sends anything is 0.
+    pub connection: usize,
 }
 
 impl Request {
@@ -80,6 +82,9 @@ pub const LIST: &str = "application/x-git-upload-pack-advertisement";
 /// and the request.
 pub fn good(request: &Request) -> Vec<Act> {
     match request.line.starts_with("GET ") {
+        true if request.line.contains("service=git-receive-pack") => {
+            vec![answer(200, &LIST.replace("upload", "receive"), b"list")]
+        }
         true => vec![answer(200, LIST, b"list")],
         false => {
             let body = [b"got ", &request.body[..]].concat();
@@ -122,6 +127,8 @@ pub struct Seen {
     pub connections: AtomicUsize,
     pub live: AtomicUsize,
     pub most: AtomicUsize,
+    /// Those over which a request came.
+    conversations: AtomicUsize,
     pub requests: Mutex<Vec<Request>>,
     sockets: Mutex<Vec<TcpStream>>,
 }
@@ -229,7 +236,9 @@ fn drain(stream: &mut impl Read) {
 }
 
 fn converse(mut stream: impl Read + Write, seen: &Seen, handler: &dyn Fn(&Request) -> Vec<Act>) {
-    while let Ok(request) = take(&mut stream) {
+    let connection = seen.conversations.fetch_add(1, Ordering::SeqCst);
+    while let Ok(mut request) = take(&mut stream) {
+        request.connection = connection;
         seen.requests.lock().unwrap().push(request.clone());
         for act in handler(&request) {
             match act {
@@ -267,6 +276,7 @@ fn take(stream: &mut impl Read) -> io::Result<Request> {
         line: line.to_owned(),
         head: head.to_owned(),
         body: Vec::new(),
+        connection: 0,
     };
     if request.header("transfer-encoding") == Some("chunked") {
         request.body = chunks(stream)?;

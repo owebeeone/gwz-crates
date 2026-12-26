@@ -98,6 +98,12 @@ entry = "machine_proxy"
 users = ["gwz-proxy"]
 
 [[capability]]
+name = "sign in with the session of the Windows user"
+owner = "gwz-winauth"
+entry = "Session"
+users = ["gwz-http"]
+
+[[capability]]
 name = "choose the proxy that serves a host"
 owner = "gwz-proxy"
 entry = "choose"

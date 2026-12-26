@@ -15,13 +15,15 @@ use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
 use gwz_proxy::{Hop, Proxies};
 use hyper::body::{Body as _, Incoming};
+use hyper::header::HeaderValue;
 use hyper::{Method, Request, Response, header};
 use socket2::SockRef;
 
-use crate::auth::{self, Scope, Token, holds, offers_basic};
+use crate::auth::{self, Scope, Token, holds, offers};
 use crate::body::Body;
 use crate::dial::{Dial, LATE};
 use crate::link::drive;
+use crate::session::{self, Signed};
 use crate::upload::Upload;
 use crate::{Http, Limits, Memory, redirect};
 
@@ -29,7 +31,7 @@ use crate::{Http, Limits, Memory, redirect};
 pub(crate) const HELD: usize = 1 << 20;
 /// The most of an unread answer that is read so that its connection can serve again,
 /// how long the server may be silent meanwhile, and how long it may take in all.
-const REST: usize = 64 * 1024;
+pub(crate) const REST: usize = 64 * 1024;
 const WAIT: Duration = Duration::from_millis(100);
 const DRAIN: Duration = Duration::from_millis(300);
 /// The longest request after which a connection serves again. A server may answer
@@ -125,14 +127,14 @@ pub(crate) enum Answer {
 
 pub(crate) struct Started {
     pool: Arc<Pool<Dial>>,
-    memory: Arc<Memory>,
+    pub(crate) memory: Arc<Memory>,
     pub(crate) limits: Limits,
     version: String,
     redirects: Redirects,
     ways: Ways,
     /// The address's own target, which decides where a password may go.
     home: Target,
-    target: Target,
+    pub(crate) target: Target,
     /// Set once a redirect has led where no password may go: then nothing is signed in to.
     led_away: bool,
     /// The user name in the address.
@@ -207,8 +209,8 @@ pub(crate) fn open(
 }
 
 /// Why a request got no answer.
-struct Lost {
-    failure: Failure,
+pub(crate) struct Lost {
+    pub(crate) failure: Failure,
     /// None of it was sent.
     unsent: bool,
     /// Nothing of an answer had arrived.
@@ -240,7 +242,7 @@ pub(crate) fn cut_off() -> Failure {
 }
 
 impl Started {
-    fn lists(&self) -> bool {
+    pub(crate) fn lists(&self) -> bool {
         matches!(
             self.service,
             Service::UploadPackList | Service::ReceivePackList
@@ -374,9 +376,8 @@ impl Started {
         loop {
             // What the server does with a request that it takes is no part of a sign-in.
             let call = &bounded(since.filter(|_| harmless));
-            let token = self.token();
-            self.sent.clone_from(&token);
-            let response = self.once(call, body, token.as_deref(), harmless);
+            self.sent = self.token();
+            let response = self.once(call, body, harmless);
             let response = response.map_err(|failure| late(context, call, failure))?;
             let status = response.status().as_u16();
             match status {
@@ -398,7 +399,7 @@ impl Started {
                 }
                 _ => {
                     if status == 200 {
-                        self.taken(token.as_ref(), &response, redirects > 0);
+                        self.taken(&response, redirects > 0);
                     }
                     return Ok(response);
                 }
@@ -413,7 +414,8 @@ impl Started {
         bounded: &CallContext,
         response: Response<Incoming>,
     ) -> Result<(), Failure> {
-        let basic = offers_basic(response.headers());
+        let basic = offers(response.headers(), "Basic").next().is_some();
+        let session = session::offered(response.headers());
         let words = self.words(bounded, response)?;
         let told = |failure: Failure| match &words {
             Some(words) => failure.with_server_words(words),
@@ -429,9 +431,24 @@ impl Started {
         if let Some(sent) = self.sent.clone() {
             return Err(told(self.memory.signins.refused(&scope, &sent)));
         }
+        // As the released gwz: before a helper, whose turn does not come afterwards. A proxy
+        // that passes requests on may use one connection to the server for many people.
+        let named = self.own.is_some() || (basic && self.user.is_some());
+        let usable = self.memory.sessions.is_some() && self.forwarder().is_none();
+        if let Some(package) = session.filter(|_| usable && !named) {
+            let token = Arc::new(Token::of_session(package));
+            let token = self.memory.signins.not_refused(&scope, token);
+            self.offered = Some(token.map_err(told)?);
+            return Ok(());
+        }
         if !basic {
-            let text = "the server asks for a way to sign in that gwz does not have here";
-            return Err(refused(text));
+            return Err(refused(match session.filter(|_| usable) {
+                Some(_) => {
+                    "the server takes only the account that you are signed in to Windows with; \
+                     to use it, take the password out of the address"
+                }
+                None => "the server asks for a way to sign in that gwz does not have here",
+            }));
         }
         // As Git, for where the password goes and not for where a redirect came from.
         let (to, own) = (&self.target, self.own.as_ref());
@@ -472,8 +489,8 @@ impl Started {
     }
 
     /// The server has taken a request.
-    fn taken(&mut self, token: Option<&Arc<Token>>, response: &Response<Incoming>, led: bool) {
-        if let Some(token) = token {
+    fn taken(&mut self, response: &Response<Incoming>, led: bool) {
+        if let Some(token) = &self.sent {
             self.memory.signins.accepted(&self.scope(), token);
         }
         if led && self.expected(response) {
@@ -518,13 +535,17 @@ impl Started {
         &mut self,
         context: &CallContext,
         body: Option<&Bytes>,
-        token: Option<&Token>,
         harmless: bool,
     ) -> Result<Response<Incoming>, Failure> {
         let mut again = true;
         loop {
-            let lost = match self.ready(context) {
-                Ok(()) => match self.send(context, body, token) {
+            let ready = self.ready(context).and_then(|answered| match answered {
+                Some(response) => Ok(Err(response)),
+                None => Ok(Ok(self.authorization(context)?)),
+            });
+            let lost = match ready {
+                Ok(Err(response)) => return Ok(response),
+                Ok(Ok(authorization)) => match self.send(context, body, authorization) {
                     Ok(response) => return Ok(response),
                     Err(lost) => lost,
                 },
@@ -544,8 +565,12 @@ impl Started {
     }
 
     /// Has a connection that can be used: it may have been idle since it was borrowed,
-    /// and died then.
-    pub(crate) fn ready(&mut self, context: &CallContext) -> Result<(), Failure> {
+    /// and died then. It is signed in here if [`sent`](Self::sent) wants that, which may
+    /// give the answer already.
+    pub(crate) fn ready(
+        &mut self,
+        context: &CallContext,
+    ) -> Result<Option<Response<Incoming>>, Failure> {
         let usable = match self.lease.as_deref_mut() {
             Some(conn) => conn.usable(context)?,
             None => false,
@@ -554,15 +579,41 @@ impl Started {
             self.lease = None;
             self.borrow(context)?;
         }
-        Ok(())
+        let signed = self.lease.as_deref().map(|conn| conn.signed);
+        match self.sent.as_ref().and_then(|token| token.session) {
+            Some(package) if signed == Some(Signed::No) => {
+                let limited = context.with_deadline(Instant::now() + self.limits.sign_in);
+                let joined = self.join(&limited, package);
+                joined.map_err(|failure| late(context, &limited, failure))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// What the next request shows for the sign-in of [`sent`](Self::sent).
+    pub(crate) fn authorization(
+        &self,
+        context: &CallContext,
+    ) -> Result<Option<HeaderValue>, Failure> {
+        let Some(token) = &self.sent else {
+            return Ok(None);
+        };
+        match token.session {
+            Some(package) => self.token_for_each(context, package),
+            None => Ok(token.header()),
+        }
     }
 
     /// Borrows a connection that is open. One that the server has closed while it was
     /// idle is closed here too, and another takes its place.
     fn borrow(&mut self, context: &CallContext) -> Result<(), Failure> {
-        let (key, limit) = (&self.target.key, self.target.limit);
+        let (mut key, limit) = (self.target.key.clone(), self.target.limit);
+        // A connection that the session has signed in serves nobody else.
+        if self.token().is_some_and(|token| token.session.is_some()) {
+            key.identity.push_str(" with the Windows session");
+        }
         loop {
-            let borrowed = self.pool.borrow(key, &self.target.via, limit, context);
+            let borrowed = self.pool.borrow(&key, &self.target.via, limit, context);
             let mut lease = borrowed.inspect_err(|failure| {
                 if let Some(tried) = failure.report() {
                     self.report.attempts += tried.attempts;
@@ -587,22 +638,22 @@ impl Started {
     }
 
     /// Sends the request on the borrowed connection and waits for the head of the answer.
-    fn send(
+    pub(crate) fn send(
         &mut self,
         context: &CallContext,
         body: Option<&Bytes>,
-        token: Option<&Token>,
+        authorization: Option<HeaderValue>,
     ) -> Result<Response<Incoming>, Lost> {
         let whole = Body::Whole(body.cloned().unwrap_or_default());
-        let request = self.request(body.is_none(), whole, token);
+        let request = self.request(body.is_none(), whole, authorization);
         let request = request.map_err(|failure| Lost {
             failure,
             unsent: false,
             unheard: false,
         })?;
         self.long = body.is_some_and(|body| body.len() > SPENT);
-        if token.is_some() {
-            self.report.identity = token.map(|token| token.kind);
+        if let Some(token) = &self.sent {
+            self.report.identity = Some(token.kind);
         }
         let conn = self.lease.as_deref_mut();
         let conn = conn.expect("borrowed before a request is sent");
@@ -632,7 +683,7 @@ impl Started {
         &self,
         list: bool,
         body: Body,
-        token: Option<&Token>,
+        authorization: Option<HeaderValue>,
     ) -> Result<Request<Body>, Failure> {
         let (name, base) = (self.name(), &self.target.base);
         let forwarder = self.forwarder();
@@ -646,7 +697,7 @@ impl Started {
                 header::USER_AGENT,
                 format!("git/2.0 (gwz {})", self.version),
             );
-        if let Some(value) = token.and_then(Token::header) {
+        if let Some(value) = authorization {
             builder = builder.header(header::AUTHORIZATION, value);
         }
         if let Some(authorization) = forwarder.and_then(auth::at_proxy) {
@@ -759,7 +810,7 @@ impl Started {
 
     /// What is left of the answer, if it is no longer than `most` and comes without a
     /// long wait. Only the end of the context is a failure.
-    fn collect(
+    pub(crate) fn collect(
         &mut self,
         context: &CallContext,
         body: &mut Incoming,
@@ -786,6 +837,7 @@ impl Started {
     fn give_back(&mut self) {
         if let Some(lease) = self.lease.take()
             && lease.open()
+            && lease.signed != Signed::Begun
             && !self.long
         {
             lease.clean();

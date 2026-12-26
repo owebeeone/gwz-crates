@@ -1,17 +1,38 @@
 //! Git over HTTPS and HTTP, as a [`Connector`] of the shape [`Shape::Requests`].
 //!
 //! [`Http`] connects, checks the server's certificate, signs in with a user name and
-//! password and speaks Git's smart HTTP.
+//! password or the user's Windows session, and speaks Git's smart HTTP.
 //!
 //! # Sign-in
 //!
-//! Nothing is offered before the server asks, and only Basic is known. The user and
-//! password of the address come first; without a password there, the user's credential
-//! helpers are asked, once for an address and for reading or writing. What a server has
-//! taken is sent at once with the later requests for the same repository. A password
+//! Nothing is offered before the server asks. The user and password of the address come
+//! first, for Basic. Then, on Windows, the session of the user (below). Else the user's
+//! credential helpers are asked, once for an address and for reading or writing. What a
+//! server has taken is sent at once with the later requests for the same repository. A password
 //! goes to the scheme, host and port of the address, or where a redirect leads to the
 //! same host over `https`, and nowhere else; a redirect to elsewhere is followed and
 //! signed in to nowhere. To an `http://` server it goes as Git sends it, unencrypted.
+//!
+//! # The Windows session
+//!
+//! On Windows, **any server that asks for Negotiate or NTLM is offered the session of the
+//! user**, as gwz did before. With NTLM it learns the user's name, and gets an answer made
+//! with the password, from which it can try to guess a weak one. The session is not
+//! offered if the address has a password, or if it has a user name and the server takes
+//! Basic too; nor through a proxy that passes `http://` requests on, which may share a
+//! connection between people. A server that refuses the session ends the call: no helper
+//! is asked then, and nothing weaker tried.
+//!
+//! The sign-in is to `HTTP/` and the host, without a port. Over `https` it is tied to the
+//! server's certificate (`tls-server-end-point` of RFC 5929), so a server that checks this
+//! takes it from nobody in between; a certificate whose signature names no hash, as
+//! Ed25519, ties nothing. NTLM is what has been tested; Kerberos, a domain and a server of
+//! Microsoft's have not been.
+//!
+//! It signs a connection in, not a request. Such a connection serves only calls that sign
+//! in so, for any repository of the server. A connection is signed in with the list, or
+//! before a transfer with a request of nothing, never with a push. If the server was
+//! content with one token, it gets a new one with each request.
 //!
 //! # Redirects
 //!
@@ -37,7 +58,9 @@
 //! A server's certificate that is byte for byte one that was named is taken although
 //! it is no authority's, or one that is not named issued it; its host name, which is
 //! looked for in `subjectAltName` alone, its dates and its purpose are still checked.
-//! Windows also takes a host that only the common name has; macOS does not.
+//! Windows also takes a host that only the common name has; macOS does not. Windows takes
+//! a self-signed certificate that was named as an authority too, unless it says that it
+//! is none: whoever has its key can then vouch for other servers.
 //!
 //! # Proxies
 //!
@@ -60,17 +83,20 @@
 //!
 //! The caller's thread drives its own connection: nothing runs between two calls, and
 //! dropping a connection closes its socket. One thread waits for the sockets of all.
-//! Only connecting has a thread of its own, because the look-up of a name and the
-//! system's check of a certificate may block and cannot be stopped. A caller whose
-//! context ends does not wait for it.
+//! Only connecting, asking a credential helper and a step of a sign-in with the Windows
+//! session have a thread of their own, because they may block and cannot be stopped: a
+//! look-up of a name, the system's check of a certificate, a domain controller. A caller
+//! whose context ends does not wait for it, and there is no limit on such threads.
 
 mod auth;
 mod body;
+mod der;
 mod dial;
 mod exchange;
 mod link;
 mod reach;
 mod redirect;
+mod session;
 mod surroundings;
 mod tls;
 mod tunnel;
@@ -92,6 +118,7 @@ pub use gwz_proxy::Proxies;
 use auth::{Scope, SignIns};
 use dial::Dial;
 use exchange::Target;
+use session::Begin;
 
 /// What a program tells [`Http`] about its surroundings. The crate reads the
 /// environment only in [`from_environment`](Self::from_environment).
@@ -184,6 +211,8 @@ pub struct Http {
 struct Memory {
     signins: SignIns,
     moved: Mutex<HashMap<Scope, (Target, bool)>>,
+    /// How to sign in with the user's Windows session, where there is one.
+    sessions: Option<Begin>,
 }
 
 impl std::fmt::Debug for Http {
@@ -198,11 +227,16 @@ impl std::fmt::Debug for Http {
 impl Http {
     /// A connector that has no connections yet.
     pub fn new(settings: Settings) -> Self {
+        Self::with(settings, session::system())
+    }
+
+    fn with(settings: Settings, sessions: Option<Begin>) -> Self {
         let pool = Pool::new(Dial::new(&settings), SystemClock, Rules::default());
         let answers = Answers::new(settings.limits.sign_in);
         let memory = Memory {
             signins: SignIns::new(settings.git.clone(), answers),
             moved: Mutex::default(),
+            sessions,
         };
         Self {
             settings,
@@ -237,6 +271,17 @@ impl Connector for Http {
 
 cfg_if::cfg_if! {
     if #[cfg(test)] {
+        // The servers of the tests outside, which name the crate as they see it.
+        extern crate self as gwz_http;
+        #[allow(dead_code)]
+        #[path = "../tests/http/far.rs"]
+        mod far;
+        #[allow(dead_code)]
+        #[path = "../tests/http/guard.rs"]
+        mod guard;
+        #[allow(dead_code)]
+        #[path = "../tests/http/proxy_far.rs"]
+        mod proxy_far;
         mod tests;
     }
 }

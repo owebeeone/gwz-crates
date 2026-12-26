@@ -11,6 +11,7 @@ use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind, Stall, within
 use gwz_credentials::{Answer, Answers, HelperError, Purpose};
 use gwz_process::Program;
 use gwz_proxy::Hop;
+use gwz_winauth::Package;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use tokio::sync::oneshot;
 
@@ -30,9 +31,11 @@ pub(crate) struct Scope {
     pub(crate) push: bool,
 }
 
-/// An `Authorization` header and whom it came from. It is wiped when dropped.
+/// An `Authorization` header and whom it came from. It is wiped when dropped. That of the
+/// user's Windows session has no header, for it signs in a connection.
 pub(crate) struct Token {
     header: Vec<u8>,
+    pub(crate) session: Option<Package>,
     /// The user name and the password, which no text of gwz may repeat.
     parts: [Vec<u8>; 2],
     pub(crate) kind: IdentityKind,
@@ -45,6 +48,7 @@ impl Token {
         let parts = [user, password].map(|part| part.as_bytes().to_vec());
         Self {
             header,
+            session: None,
             parts,
             kind,
             answer,
@@ -57,6 +61,17 @@ impl Token {
         Self::new(user, password, IdentityKind::Password, None)
     }
 
+    /// The user's Windows session.
+    pub(crate) fn of_session(package: Package) -> Self {
+        Self {
+            header: Vec::new(),
+            session: Some(package),
+            parts: Default::default(),
+            kind: IdentityKind::Session,
+            answer: None,
+        }
+    }
+
     /// The header to send, which no `Debug` of a request shows.
     pub(crate) fn header(&self) -> Option<HeaderValue> {
         let mut value = HeaderValue::from_bytes(&self.header).ok()?;
@@ -66,7 +81,7 @@ impl Token {
 
     /// Whether a text of the server's repeats any of the sign-in.
     pub(crate) fn shown_in(&self, text: &[u8]) -> bool {
-        let header = &self.header[b"Basic ".len()..];
+        let header = self.header.get(b"Basic ".len()..).unwrap_or_default();
         let parts = self.parts.iter().map(Vec::as_slice);
         parts.chain([header]).any(|part| holds(text, part))
     }
@@ -75,6 +90,9 @@ impl Token {
         let text = match self.kind {
             IdentityKind::Password => {
                 "the server refused the user name and password in the address".to_owned()
+            }
+            IdentityKind::Session => {
+                "the server refused the account that you are signed in to Windows with".to_owned()
             }
             _ => HelperError::Refused.to_string(),
         };
@@ -122,9 +140,10 @@ pub(crate) fn at_proxy(hop: &Hop) -> Option<HeaderValue> {
     Some(value)
 }
 
+const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 /// Base64 with padding, appended to `to`.
-fn encode(bytes: &[u8], to: &mut Vec<u8>) {
-    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+pub(crate) fn encode(bytes: &[u8], to: &mut Vec<u8>) {
     for three in bytes.chunks(3) {
         let byte = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
         let all = byte(0) << 16 | byte(1) << 8 | byte(2);
@@ -137,14 +156,52 @@ fn encode(bytes: &[u8], to: &mut Vec<u8>) {
     }
 }
 
-/// Whether one of the server's `WWW-Authenticate` headers offers Basic.
-pub(crate) fn offers_basic(headers: &HeaderMap) -> bool {
+/// The bytes of a text that [`encode`] makes.
+pub(crate) fn decode(text: &[u8]) -> Option<Vec<u8>> {
+    let end = text.iter().rposition(|&byte| byte != b'=');
+    let text = &text[..end.map_or(0, |end| end + 1)];
+    let mut bytes = Vec::new();
+    for four in text.chunks(4) {
+        let place = |byte: &u8| SET.iter().position(|one| one == byte);
+        let all = four
+            .iter()
+            .try_fold(0, |all, byte| Some(all << 6 | place(byte)? as u32))?;
+        let all = (all << (6 * (4 - four.len()))).to_be_bytes();
+        bytes.extend_from_slice(&all[1..four.len()]);
+    }
+    Some(bytes)
+}
+
+/// What stands behind `scheme` in each offer of it in the server's `WWW-Authenticate`
+/// headers.
+pub(crate) fn offers<'a>(
+    headers: &'a HeaderMap,
+    scheme: &'a str,
+) -> impl Iterator<Item = &'a [u8]> {
     let offered = headers.get_all(header::WWW_AUTHENTICATE).iter();
     // A realm is text for people, and need not be ASCII.
-    let mut words = offered
-        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
-        .filter_map(|part| part.trim_ascii().split(u8::is_ascii_whitespace).next());
-    words.any(|word| word.eq_ignore_ascii_case(b"basic"))
+    let parts = offered.flat_map(|value| value.as_bytes().split(|byte| *byte == b','));
+    parts.filter_map(move |part| {
+        let part = part.trim_ascii();
+        let word = part.split(u8::is_ascii_whitespace).next()?;
+        let same = word.eq_ignore_ascii_case(scheme.as_bytes());
+        same.then(|| part[word.len()..].trim_ascii())
+    })
+}
+
+/// Does `work`, which may take long and cannot be stopped, on a thread of its own, and
+/// waits for it only as long as `context` allows.
+pub(crate) fn aside<T: Send + 'static>(
+    name: &str,
+    context: &CallContext,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Failure> {
+    let (done, answer) = oneshot::channel();
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = done.send(work());
+    });
+    spawned.map_err(broke_down)?;
+    within(context, &Stall::new(None, LATE), answer)?.map_err(broke_down)
 }
 
 /// What the server said to an answer: taken, or refused for good.
@@ -216,6 +273,15 @@ impl SignIns {
             Some(token) => Arc::clone(token),
             None => Arc::new(self.ask(caller, bounded, scope, address)?),
         };
+        self.not_refused(scope, token)
+    }
+
+    /// `token`, unless the server has refused it before.
+    pub(crate) fn not_refused(
+        &self,
+        scope: &Scope,
+        token: Arc<Token>,
+    ) -> Result<Arc<Token>, Failure> {
         match self.kept().get(scope) {
             Some(Kept::Refused(before)) if before.header == token.header => Err(token.refusal()),
             _ => Ok(token),
@@ -240,15 +306,10 @@ impl SignIns {
             true => Purpose::Push,
             false => Purpose::Fetch,
         };
-        let (found, answer) = oneshot::channel();
-        let named = thread::Builder::new().name("gwz-http-helper".into());
-        let spawned = named.spawn(move || {
-            let given = answers.ask(&caller, git, &address, user.as_deref(), purpose);
-            let _ = found.send(given);
+        let given = aside("gwz-http-helper", bounded, move || {
+            answers.ask(&caller, git, &address, user.as_deref(), purpose)
         });
-        spawned.map_err(broke_down)?;
-        let stall = Stall::new(None, LATE);
-        match within(bounded, &stall, answer)?.map_err(broke_down)? {
+        match given? {
             Ok(answer) => {
                 // The name in the address goes first.
                 let user = scope.user.as_deref();
@@ -274,7 +335,7 @@ impl SignIns {
 }
 
 fn broke_down(error: impl std::error::Error + Send + Sync + 'static) -> Failure {
-    let text = "gwz could not ask a credential helper";
+    let text = "gwz could not begin to sign in";
     Failure::new(FailureKind::Busy, text).with_source(error)
 }
 

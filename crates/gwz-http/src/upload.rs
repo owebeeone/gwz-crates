@@ -17,7 +17,7 @@ use crate::exchange::{Answer, HELD, Started, cut_off, lost, over};
 use crate::link::drive;
 
 /// What a request of nothing is, as Git's.
-const NOTHING: &[u8] = b"0000";
+pub(crate) const NOTHING: &[u8] = b"0000";
 /// How much is gathered before it is handed to the connection, as one chunk.
 const PART: usize = 64 * 1024;
 
@@ -68,11 +68,14 @@ impl Started {
             return Err(self.refuse(context, response)?);
         }
         self.words(context, response)?;
-        self.ready(context)?;
-        let feed = Feed::default();
         self.sent = self.token();
+        if let Some(response) = self.ready(context)? {
+            return Err(self.turned_away(context, response)?);
+        }
+        let feed = Feed::default();
         let body = Body::Fed(Taking(feed.clone()));
-        let request = self.request(false, body, self.sent.as_deref())?;
+        let authorization = self.authorization(context)?;
+        let request = self.request(false, body, authorization)?;
         let conn = self.lease.as_deref_mut().ok_or_else(over)?;
         let head = conn.sender.try_send_request(request);
         let head = Box::pin(async move { head.await.map_err(|error| error.into_error()) });

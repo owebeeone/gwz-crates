@@ -10,9 +10,9 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
 | `gwz-credentials` | Getting a user name and password from Git's credential helpers, and keeping an answer in memory for one command; which SSH keys to offer, from an agent or a key file, and signing with them | Using them; storing them (nothing goes to a disk or a helper, nothing outlives the command); any protocol; `ssh_config` | 1,500 |
 | `gwz-ssh` | Reaching a remote over SSH: host key, sign-in, running Git's service, and the settings that every GWZ program uses for it | Options of a program; `ssh_config`; Git's own protocol | 2,500 |
-| `gwz-http` | Reaching a remote over HTTPS and HTTP: connecting, directly or through a proxy, the server's certificate, signing in with a user name and password, redirects, Git's smart HTTP, and the settings that every GWZ program uses for it | Options of a program; Git's own protocol and configuration; a credential helper for a proxy (none is asked) | 3,000 |
+| `gwz-http` | Reaching a remote over HTTPS and HTTP: connecting, directly or through a proxy, the server's certificate, signing in with a user name and password or the user's Windows session, redirects, Git's smart HTTP, and the settings that every GWZ program uses for it | Options of a program; Git's own protocol and configuration; a credential helper for a proxy (none is asked) | 3,000 |
 | `gwz-proxy` | Which proxy serves a host, by Git's rules: of Git's configuration, the environment or Windows | Reaching it; reading Git's configuration | 300 |
-| `gwz-winauth` | The calls to Windows that are unsafe: in this version, reading the machine's proxy | What a caller makes of an answer | 300 |
+| `gwz-winauth` | The calls to Windows that are unsafe: reading the machine's proxy, and each step of a sign-in with the user's session | What a caller makes of an answer | 300 |
 | `gwz-pool` | Keeping and lending connections: which one to use, wait for, open or retire | What a connection is; sockets, threads, time | 1,000 |
 
 Dependencies point one way, and nothing here depends on gwz-core:

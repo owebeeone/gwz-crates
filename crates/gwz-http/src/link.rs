@@ -10,10 +10,12 @@ use std::time::Duration;
 use gwz_connect::{CallContext, Failure, Stall, within};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::body::Body;
 use crate::dial::LATE;
+use crate::session::Signed;
 
 /// A socket, or the encryption on one.
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -128,6 +130,9 @@ pub(crate) struct Conn {
     pub(crate) heard: Arc<AtomicU64>,
     /// Set when a write on it has failed.
     pub(crate) deaf: Arc<AtomicBool>,
+    /// The server's certificate, if the connection is encrypted.
+    pub(crate) certificate: Option<CertificateDer<'static>>,
+    pub(crate) signed: Signed,
     /// How long connecting took.
     pub(crate) connecting: Duration,
 }

@@ -1,30 +1,7 @@
 //! Two things of a certificate that rustls does not tell: whether it is an authority's,
 //! and whether it may be a server's.
 
-/// The first element of `input`: its tag and what is in it. `input` moves past it.
-fn next<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
-    let (&tag, rest) = input.split_first()?;
-    let (&first, mut rest) = rest.split_first()?;
-    let mut length = usize::from(first);
-    if first >= 0x80 {
-        let (bytes, after) = rest.split_at_checked(usize::from(first & 0x7f))?;
-        if bytes.len() > 4 {
-            return None;
-        }
-        length = bytes
-            .iter()
-            .fold(0, |all, &byte| (all << 8) | usize::from(byte));
-        rest = after;
-    }
-    let (content, after) = rest.split_at_checked(length)?;
-    *input = after;
-    Some((tag, content))
-}
-
-/// What is in the first element of `input`.
-fn inside(mut input: &[u8]) -> Option<&[u8]> {
-    next(&mut input).map(|(_, content)| content)
-}
+use crate::der::{inside, next};
 
 /// The fields of what is signed, and whether it says which version it is. One that
 /// does not is of version 1, and has no extensions.
