@@ -10,7 +10,7 @@ readme.workspace = true
 include.workspace = true
 
 [dependencies]
-gwz-git-url = { version = "0.1.0", path = "../gwz-git-url" }
+gwz-git-url = { version = "0.2.0", path = "../gwz-git-url" }
 
 [lints]
 workspace = true

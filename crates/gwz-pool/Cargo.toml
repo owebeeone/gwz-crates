@@ -10,7 +10,7 @@ readme.workspace = true
 include.workspace = true
 
 [dependencies]
-gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
 
 [lints]
 workspace = true

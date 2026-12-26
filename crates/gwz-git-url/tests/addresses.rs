@@ -536,13 +536,16 @@ fn the_user_is_told_and_never_the_password() {
         ("[:marker@h.invalid]:r", None, true),
         ("[u:marker@h.invalid:x]:r", None, true),
         ("ssh://u:marker@h.invalid:x/r", None, true),
-        ("https://u:marker@h.invalid/r", None, true),
+        ("https://u:marker@h.invalid/r", Some("u"), true),
+        ("https://u:mark%65r@h.invalid/r", Some("u"), true),
+        ("http://:marker@[::1]:80/r", None, true),
+        ("https://h.invalid/r", None, false),
         ("/a/u@h", None, false),
     ] {
         let address = parse(text, Platform::Unix);
         assert_eq!(address.user(), user, "{text}");
         assert_eq!(address.has_password(), password, "{text}");
-        let usable = password && address.host().is_some() && !text.starts_with("https");
+        let usable = password && address.host().is_some();
         let expected = if text.contains("a@") {
             "a@marker"
         } else {
@@ -565,6 +568,10 @@ fn an_escaped_delimiter_is_a_part_of_the_user_name_or_password() {
         ("ssh://m%3Ae@h.invalid/r", "m:e", None),
         ("ssh://a%40b%2Fc:%5B@[::1]:22/r", "a@b/c", Some("[")),
         ("ssh://[m%3Ae:p%2Fw@h.invalid:22]:/r", "m:e", Some("p/w")),
+        ("https://m%3Ae:p%2Fw%3A@h.invalid/r", "m:e", Some("p/w:")),
+        ("https://token@h.invalid/r", "token", None),
+        // It is told that there is a password.
+        ("https://token:@h.invalid/r", "token", None),
         // This form has no escapes.
         ("[me:p%2Fw@h.invalid]:r", "me", Some("p%2Fw")),
     ] {
