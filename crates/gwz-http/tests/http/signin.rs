@@ -340,7 +340,8 @@ fn a_long_push_that_is_refused_after_all_is_not_sent_again() {
 #[test]
 fn a_server_with_no_basic_and_one_that_forbids_are_not_asked_again() {
     let helper = Helper::gives("offers", "me", "pw1");
-    let other = serve(Mode::Plain, |_| challenge("Negotiate", "go away"));
+    // Not Negotiate, which Windows can answer.
+    let other = serve(Mode::Plain, |_| challenge("Digest", "go away"));
     let failure = list(&helper.plain(), &other.address("a")).unwrap_err();
     assert_eq!(
         failure.to_string(),

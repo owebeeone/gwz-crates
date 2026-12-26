@@ -139,6 +139,12 @@ fn fetch(connector: &Http, server: &Server, path: &str) {
     exchange.finish(&context()).unwrap();
 }
 
+/// Ends every connection from the server's side, and lets the client hear of it.
+fn hang_up(server: &Server) {
+    server.seen.hang_up();
+    thread::sleep(Duration::from_millis(20));
+}
+
 #[test]
 fn one_connection_is_signed_in_once_and_serves_every_repository() {
     for offers in [&["NTLM"][..], &["Negotiate", "NTLM"], &["Basic", "ntlm"]] {
@@ -182,8 +188,7 @@ fn a_new_connection_is_signed_in_before_a_push_which_is_sent_once() {
         let mut asked = open(&connector, &address, Service::ReceivePackList).unwrap();
         read_all(&mut *asked).unwrap();
         drop(asked);
-        server.seen.hang_up();
-        server.seen.quiet();
+        hang_up(&server);
         let body = vec![7; length];
         push(&connector, &address, &body, 1 << 16).unwrap();
         let mut sent = seen(&server).split_off(3);
@@ -387,8 +392,7 @@ fn a_later_sign_in_has_its_deadline_too() {
     let connector = Http::with(settings(None, limits), Some(stand_in));
     let address = server.address("a");
     list(&connector, &address).unwrap();
-    server.seen.hang_up();
-    server.seen.quiet();
+    hang_up(&server);
     let started = Instant::now();
     let failure = list(&connector, &address).unwrap_err();
     assert_eq!(failure.to_string(), "signing in took too long");
