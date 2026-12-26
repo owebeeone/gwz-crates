@@ -316,7 +316,8 @@ impl End {
         if failure.kind() != FailureKind::ConnectionLost {
             return failure;
         }
-        let text = "the server ended the connection before the sign-in; it may have too many";
+        let text =
+            "the server ended the connection before the sign-in; it may have too many connections";
         Failure::new(FailureKind::Busy, text).with_source(failure)
     }
 

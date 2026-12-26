@@ -6,7 +6,7 @@ members = ["crates/gwz-git-url", "crates/gwz-connect", "crates/gwz-connect-testk
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-license = "GPL-2.0-only"
+license = "GPL-2.0-or-later"
 repository = "https://github.com/owebeeone/gwz-crates"
 readme = "README.md"
 # What crates.io gets. The tests stay here: they hold throw-away keys.
