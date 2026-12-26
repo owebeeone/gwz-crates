@@ -405,11 +405,7 @@ fn a_server_without_modern_encryption_is_refused_and_told_why() {
         let connector = Http::new(settings(Some(&named), Limits::default()));
         let text = format!("https://{HOST}:{port}/r");
         let failure = list(&connector, &address(&text)).unwrap_err();
-        assert_eq!(
-            failure.kind(),
-            FailureKind::ServerRefused,
-            "{kind}: {failure}"
-        );
+        assert_eq!(failure.kind(), FailureKind::Protocol, "{kind}: {failure}");
         assert!(failure.to_string().contains("too old"), "{kind}: {failure}");
     }
 }

@@ -11,7 +11,8 @@
 //! server has taken is sent at once with the later requests for the same repository. A password
 //! goes to the scheme, host and port of the address, or where a redirect leads to the
 //! same host over `https`, and nowhere else; a redirect to elsewhere is followed and
-//! signed in to nowhere. To an `http://` server it goes as Git sends it, unencrypted.
+//! signed in to nowhere. To an `http://` server it goes as Git sends it, unencrypted;
+//! [`Http::warning`] says so.
 //!
 //! # The Windows session
 //!
@@ -102,13 +103,16 @@ mod tls;
 mod tunnel;
 mod upload;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gwz_connect::{CallContext, Choice, Connector, Exchange, Failure, Report, Service, Shape};
+use gwz_connect::{
+    CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
+};
 use gwz_credentials::Answers;
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Pool, Rules, SystemClock};
@@ -205,7 +209,10 @@ pub struct Http {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
     memory: Arc<Memory>,
+    warn: Option<Warn>,
 }
+
+type Warn = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// What one command learns as it goes.
 struct Memory {
@@ -213,6 +220,8 @@ struct Memory {
     moved: Mutex<HashMap<Scope, (Target, bool)>>,
     /// How to sign in with the user's Windows session, where there is one.
     sessions: Option<Begin>,
+    /// The `http://` servers that a warning was given for.
+    warned: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for Http {
@@ -237,11 +246,41 @@ impl Http {
             signins: SignIns::new(settings.git.clone(), answers),
             moved: Mutex::default(),
             sessions,
+            warned: Mutex::default(),
         };
         Self {
             settings,
             pool: Arc::new(pool),
             memory: Arc::new(memory),
+            warn: None,
+        }
+    }
+
+    /// Has `warn` called, by the thread that opens, with a text for people when an
+    /// address is `http://`: once for a server, before anything is sent to it.
+    pub fn warning(mut self, warn: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.warn = Some(Arc::new(warn));
+        self
+    }
+
+    fn warn(&self, address: &Address) {
+        let Some(warn) = self.warn.as_ref().filter(|_| *address.kind() == Kind::Http) else {
+            return;
+        };
+        let host = address.host().unwrap_or_default();
+        let port = address.port().map(|port| format!(":{port}"));
+        let server = match host.contains(':') {
+            true => format!("[{host}]"),
+            false => host.to_owned(),
+        } + &port.unwrap_or_default();
+        let mut warned = self.memory.warned.lock().unwrap_or_else(|e| e.into_inner());
+        let new = warned.insert(server.clone());
+        drop(warned);
+        if new {
+            warn(&format!(
+                "http://{server} is not encrypted: whoever is on the way can read and change \
+                 what is sent, passwords included; use https:// if the server has it"
+            ));
         }
     }
 }
@@ -261,12 +300,34 @@ impl Connector for Http {
         let mut report = Report::default();
         let opened = context
             .check()
+            .and_then(|()| one_host(address))
+            .map(|()| self.warn(address))
             .and_then(|()| exchange::open(self, context, address, service, choice, &mut report));
         match opened {
             Ok(exchange) => Ok(Box::new(exchange)),
             Err(failure) => Err(failure.with_report(report)),
         }
     }
+}
+
+/// Refuses an address in which another program, such as a credential helper, could read
+/// another host: `http://a.example#@b.example/r`, or a number that is not written in
+/// the one way that all read alike, as `010.0.0.1`. The last part tells a number.
+fn one_host(address: &Address) -> Result<(), Failure> {
+    let host = address.host().unwrap_or_default();
+    let last = host.trim_end_matches('.').rsplit('.').next();
+    let last = last.unwrap_or_default();
+    let hex = last.strip_prefix("0x");
+    let digit = |byte: u8| byte.is_ascii_digit() || hex.is_some() && byte.is_ascii_hexdigit();
+    let number = hex.unwrap_or(last).bytes().all(digit);
+    let odd = number && !host.contains(':') && host.parse::<Ipv4Addr>().is_err();
+    if odd || address.path().starts_with(['?', '#']) {
+        let text = "the host of the address can be read in more than one way, so nothing was \
+                    sent; write a number as in 192.0.2.1, and ? and # in a user name or \
+                    password as %3F and %23";
+        return Err(Failure::new(FailureKind::BadSetting, text));
+    }
+    Ok(())
 }
 
 cfg_if::cfg_if! {

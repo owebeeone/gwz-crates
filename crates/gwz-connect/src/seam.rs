@@ -1,11 +1,12 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gwz_git_url::Address;
 
-use crate::{CallContext, Failure};
+use crate::{CallContext, Failure, FailureKind};
 
 /// What Git asks of the other side: one of its four actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,6 +145,28 @@ pub trait Connector: Send + Sync {
         service: Service,
         choice: &Choice,
     ) -> Result<Box<dyn Exchange>, Failure>;
+}
+
+/// Several connectors as one: the first that serves an address reaches it.
+pub struct Several(pub Vec<Arc<dyn Connector>>);
+
+impl Connector for Several {
+    fn shape(&self, address: &Address) -> Option<Shape> {
+        self.0.iter().find_map(|one| one.shape(address))
+    }
+
+    fn open(
+        &self,
+        context: &CallContext,
+        address: &Address,
+        service: Service,
+        choice: &Choice,
+    ) -> Result<Box<dyn Exchange>, Failure> {
+        let first = self.0.iter().find(|one| one.shape(address).is_some());
+        let nobody = || Failure::new(FailureKind::Protocol, "nothing here serves the address");
+        let first = first.ok_or_else(nobody)?;
+        first.open(context, address, service, choice)
+    }
 }
 
 /// Git's bytes to and from one started [`Service`].

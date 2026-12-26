@@ -356,7 +356,7 @@ fn a_server_with_no_basic_and_one_that_forbids_are_not_asked_again() {
         }
     });
     let failure = list(&helper.plain(), &forbids.address("a")).unwrap_err();
-    assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+    assert_eq!(failure.kind(), FailureKind::ServerRefused, "{failure}");
     assert!(failure.to_string().contains("(403)"), "{failure}");
     assert_eq!(forbids.seen.requests().len(), 2);
 }

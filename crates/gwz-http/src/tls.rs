@@ -100,7 +100,7 @@ pub(crate) fn failed(error: io::Error) -> Failure {
                 | AlertDescription::InsufficientSecurity,
             ),
         ) => (
-            FailureKind::ServerRefused,
+            FailureKind::Protocol,
             "the server's encryption is too old (gwz needs TLS 1.2 with modern ciphers, or \
              TLS 1.3)",
         ),

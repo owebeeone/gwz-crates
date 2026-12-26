@@ -32,6 +32,12 @@ entry = "Connector"
 users = ["gwz-core", "gwz-cli"]
 
 [[capability]]
+name = "use several connectors as one"
+owner = "gwz-connect"
+entry = "Several"
+users = ["gwz-cli", "gwz-py"]
+
+[[capability]]
 name = "test that a connector keeps its contract"
 owner = "gwz-connect-testkit"
 entry = "contract"
@@ -53,7 +59,7 @@ users = ["gwz-core", "gwz-cli", "gwz-credentials"]
 name = "get a user name and password from Git's credential helpers"
 owner = "gwz-credentials"
 entry = "fill"
-users = ["gwz-core"]
+users = ["gwz-ssh"]
 
 [[capability]]
 name = "remember a credential helper's answer for one command"
@@ -89,7 +95,7 @@ users = ["gwz-ssh", "gwz-http"]
 name = "reach a remote over HTTPS or HTTP"
 owner = "gwz-http"
 entry = "Http"
-users = ["planned: 5.7"]
+users = ["gwz-cli", "gwz-py"]
 
 [[capability]]
 name = "read the proxy of this machine from Windows"

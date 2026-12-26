@@ -1,9 +1,12 @@
 //! What is sent, and what an answer that is no good is told as.
 
+use std::sync::{Arc, Mutex};
+
 use gwz_connect::{FailureKind, Service};
 
 use crate::far::{
     Act, HOST, Mode, address, answer, connector, context, good, list, open, read_all, serve,
+    trusted,
 };
 
 #[test]
@@ -47,13 +50,14 @@ fn a_refusal_is_told_by_its_kind_and_shows_no_password() {
     use FailureKind::{Busy, Protocol, ServerRefused, SignInRefused};
     for (status, kind, part) in [
         (401, SignInRefused, "way to sign in"),
-        (403, SignInRefused, "refused access"),
+        (403, ServerRefused, "refused access"),
         (404, ServerRefused, "not found"),
         (410, ServerRefused, "not found"),
         (429, Busy, "too busy"),
         (503, Busy, "too busy"),
         (301, Protocol, "redirect"),
-        (500, ServerRefused, "status 500"),
+        (500, Protocol, "status 500"),
+        (502, Protocol, "status 502"),
         (200, Protocol, "no Git repository answers there"),
     ] {
         let server = serve(Mode::Plain, move |_| {
@@ -91,7 +95,7 @@ fn only_short_plain_words_of_a_server_are_told() {
 fn an_address_that_cannot_be_sent_is_refused() {
     let server = serve(Mode::Plain, |_| vec![Act::Close]);
     let failure = list(&connector(None), &server.address("a b")).unwrap_err();
-    assert_eq!(failure.kind(), FailureKind::Protocol, "{failure}");
+    assert_eq!(failure.kind(), FailureKind::BadSetting, "{failure}");
 }
 
 #[test]
@@ -129,7 +133,7 @@ fn finishing_sends_what_was_written() {
     let mut push = open(&connector, &server.address("r"), Service::ReceivePack).unwrap();
     push.write(&context(), b"refs").unwrap();
     let failure = push.finish(&context()).unwrap_err();
-    assert_eq!(failure.kind(), FailureKind::ServerRefused, "{failure}");
+    assert_eq!(failure.kind(), FailureKind::Protocol, "{failure}");
 }
 
 #[test]
@@ -198,4 +202,75 @@ fn the_environment_is_read() {
     let shown = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(output.status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
+}
+
+/// Other programs, such as a credential helper, could read another host in these.
+#[test]
+fn an_address_with_two_readings_of_its_host_is_refused_before_anything_is_sent() {
+    let server = serve(Mode::Plain, |_| vec![answer(200, "text/plain", b"")]);
+    let port = server.port;
+    let refused = |text: &str| {
+        let failure = list(&connector(None), &address(text)).unwrap_err();
+        failure.kind() == FailureKind::BadSetting && failure.to_string().contains("more than one")
+    };
+    for text in [
+        format!("http://{HOST}?a@{HOST}:{port}/r"),
+        format!("http://{HOST}#@{HOST}:{port}/r"),
+        format!("http://0127.0.0.1:{port}/r"),
+        format!("http://127.0.0.01:{port}/r"),
+        format!("http://me:s3cret@127.1:{port}/r"),
+        format!("http://0X7f.0.0.1:{port}/r"),
+        format!("http://127.0.0.0x1:{port}/r"),
+        format!("http://2130706433:{port}/r"),
+        format!("http://127.0.0.1.:{port}/r"),
+        format!("http://256.0.0.1:{port}/r"),
+    ] {
+        assert!(refused(&text), "{text}");
+    }
+    assert!(server.seen.requests().is_empty());
+    for host in [
+        "127.0.0.1",
+        "[::1]",
+        "[::ffff:127.0.0.1]",
+        "0x7g.invalid",
+        "3d-printer.invalid",
+        "1.2.3.4a.invalid",
+    ] {
+        assert!(!refused(&format!("http://{host}:{port}/r")), "{host}");
+    }
+}
+
+#[test]
+fn a_warning_is_given_once_for_each_server_without_encryption() {
+    let trust = trusted("warning");
+    let [one, two] = [(); 2].map(|()| serve(Mode::Plain, |_| vec![answer(200, "text/plain", b"")]));
+    let safe = serve(Mode::Tls(trust.server.clone()), |_| {
+        vec![answer(200, "text/plain", b"")]
+    });
+    let texts = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&texts);
+    let http = connector(Some(&trust.file)).warning(move |text| {
+        told.lock().unwrap().push(text.to_owned());
+    });
+    for (server, scheme) in [
+        (&one, "http"),
+        (&one, "http"),
+        (&safe, "https"),
+        (&two, "http"),
+    ] {
+        let port = server.port;
+        let _ = list(
+            &http.clone(),
+            &address(&format!("{scheme}://me:s3cret@{HOST}:{port}/r")),
+        );
+    }
+    let texts = texts.lock().unwrap();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    for (text, server) in texts.iter().zip([&one, &two]) {
+        assert!(
+            text.starts_with(&format!("http://{HOST}:{} is not", server.port)),
+            "{text}"
+        );
+        assert!(!text.contains("s3cret") && !text.contains("me:"), "{text}");
+    }
 }

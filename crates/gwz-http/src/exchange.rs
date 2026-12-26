@@ -721,7 +721,7 @@ impl Started {
         };
         builder.body(body).map_err(|_| {
             let text = "the address has a host or a path that cannot be sent to a server";
-            Failure::new(FailureKind::Protocol, text)
+            Failure::new(FailureKind::BadSetting, text)
         })
     }
 
@@ -953,7 +953,7 @@ fn refusal(status: u16) -> Failure {
              send twice",
         ),
         403 => (
-            FailureKind::SignInRefused,
+            FailureKind::ServerRefused,
             "the server refused access to the repository (403); the account may lack the right",
         ),
         407 => (
@@ -965,9 +965,14 @@ fn refusal(status: u16) -> Failure {
             "the server says that the repository is not found",
         ),
         429 | 503 => (FailureKind::Busy, "the server is too busy; try again later"),
-        _ => {
+        400..=499 => {
             let text = format!("the server refused the request with status {status}");
             return Failure::new(FailureKind::ServerRefused, text);
+        }
+        // Not a no, after which a clone leaves out a private repository.
+        _ => {
+            let text = format!("the server could not do the request (status {status})");
+            return Failure::new(FailureKind::Protocol, text);
         }
     };
     Failure::new(kind, text)
