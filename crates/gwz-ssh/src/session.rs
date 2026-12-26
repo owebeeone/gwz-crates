@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gwz_connect::{CallContext, Failure, FailureKind, Report, Service};
+use gwz_connect::{CallContext, Failure, FailureKind, Report, Service, Stall};
 use gwz_credentials::Identity;
 use gwz_pool::{Key, Place};
 use russh::client::{self, DisconnectReason, Msg};
@@ -17,7 +17,7 @@ use tokio::net::{TcpStream, lookup_host};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-use crate::engine::{Engine, Stall};
+use crate::engine::Engine;
 use crate::known_hosts::KnownHosts;
 use crate::reach::reach;
 use crate::{Limits, command};

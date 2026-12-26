@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{Context, SHA256};
 use base64ct::{Base64, Encoding};
-use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind};
+use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind, Stall};
 use gwz_credentials::{AgentError, HelperError, Identities, Identity, KeyFile, fill, is_certain};
 use gwz_pool::Key;
 use gwz_process::Program;
@@ -18,7 +18,6 @@ use tokio::net::TcpStream;
 use tokio::time::sleep;
 
 use super::{End, Server, Session, cause};
-use crate::engine::Stall;
 use crate::{Limits, PORT, Settings};
 
 const SERVER_LATE: &str =

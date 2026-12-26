@@ -51,6 +51,7 @@ mod cancel;
 mod context;
 mod failure;
 mod seam;
+mod wait;
 
 pub use cancel::{Cancel, CancelGuard};
 pub use context::CallContext;
@@ -58,3 +59,4 @@ pub use failure::{Failure, FailureKind};
 pub use seam::{
     Choice, Connector, Exchange, IdentityKind, Proxy, Redirects, Report, Service, Shape,
 };
+pub use wait::{Stall, within};

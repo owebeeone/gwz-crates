@@ -5,11 +5,12 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | Crate | Owns | Must not own | Line limit |
 |---|---|---|---:|
 | `gwz-git-url` | Deciding what kind of address a Git remote is | Any I/O; rewriting between SSH and HTTPS | 400 |
-| `gwz-connect` | The seam: connector and exchange, call context (cancel, deadline), failure kinds | Any protocol or credential; any runtime | 500 |
+| `gwz-connect` | The seam: connector and exchange, call context (cancel, deadline), failure kinds, and waiting for a future under a call's context, no runtime | Any protocol or credential; any runtime | 500 |
 | `gwz-connect-testkit` | For tests only: the contract every connector must pass, and a scripted connector | Anything a program ships | 700 |
 | `gwz-process` | Starting, containing, stopping and reaping every child process | What the child is for | 1,000 |
 | `gwz-credentials` | Getting a user name and password from Git's credential helpers, and keeping an answer in memory for one command; which SSH keys to offer, from an agent or a key file, and signing with them | Using them; storing them (nothing goes to a disk or a helper, nothing outlives the command); any protocol; `ssh_config` | 1,500 |
 | `gwz-ssh` | Reaching a remote over SSH: host key, sign-in, running Git's service, and the settings that every GWZ program uses for it | Options of a program; `ssh_config`; Git's own protocol | 2,500 |
+| `gwz-http` | Reaching a remote over HTTPS and HTTP: connecting, the server's certificate, Git's smart HTTP, and the settings for certificates that every GWZ program uses | Options of a program; Git's own protocol | 2,500 |
 | `gwz-pool` | Keeping and lending connections: which one to use, wait for, open or retire | What a connection is; sockets, threads, time | 1,000 |
 
 Dependencies point one way, and nothing here depends on gwz-core:
@@ -23,7 +24,8 @@ both and is only ever a dev-dependency. `gwz-process` uses `gwz-connect`, and is
 the only crate with `unsafe` code. `gwz-credentials` uses `gwz-connect` and
 `gwz-process`. `gwz-ssh` uses `gwz-git-url`, `gwz-connect`, `gwz-pool`,
 `gwz-process` and `gwz-credentials`, whose feature `agent` it turns on. Only that feature and
-`gwz-ssh` bring in an SSH library: without them no program links one.
+`gwz-ssh` bring in an SSH library: without them no program links one. `gwz-http` uses
+`gwz-git-url`, `gwz-connect` and `gwz-pool`; only it brings in an HTTP and a TLS library.
 
 ## Checks
 

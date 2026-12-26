@@ -1,0 +1,32 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-http: remotes over HTTPS and HTTP, for the programs.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+# Its third-party deps come from @gwz_core_crates, as those of gwz-ssh.
+rust_library(
+    name = "gwz_http",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "//gwz-crates/crates/gwz-connect:gwz_connect",
+        "//gwz-crates/crates/gwz-git-url:gwz_git_url",
+        "//gwz-crates/crates/gwz-pool:gwz_pool",
+        "@gwz_core_crates//:aws-lc-rs",
+        "@gwz_core_crates//:bytes",
+        "@gwz_core_crates//:cfg-if",
+        "@gwz_core_crates//:hyper",
+        "@gwz_core_crates//:hyper-util",
+        "@gwz_core_crates//:rustls",
+        "@gwz_core_crates//:socket2",
+        "@gwz_core_crates//:tokio",
+        "@gwz_core_crates//:tokio-rustls",
+    ] + select({
+        "@platforms//os:windows": ["@gwz_core_crates//:rustls-platform-verifier"],
+        "@platforms//os:macos": ["@gwz_core_crates//:rustls-platform-verifier"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)

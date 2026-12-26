@@ -2,14 +2,13 @@ use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Exchange, Failure, FailureKind, Report, Service};
+use gwz_connect::{CallContext, Exchange, Failure, FailureKind, Report, Service, Stall, within};
 use gwz_pool::Lease;
 use russh::client::Msg;
 use russh::{Channel, ChannelMsg, Error};
 use tokio::time::{sleep, timeout};
 
 use crate::dial::Dial;
-use crate::engine::{Stall, within};
 
 /// How long the server has to close a service whose exchange is finished. The pool does
 /// not let anybody wait for the connection longer than this either.

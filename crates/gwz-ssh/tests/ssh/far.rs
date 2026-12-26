@@ -309,9 +309,8 @@ impl<'a> Scenes<'a> {
         let mut ports = self.1.lock().unwrap();
         let port = ports.entry(scene.to_owned()).or_insert_with(|| {
             if scene == "fail-unreachable" {
-                // Taken and given back, so that nothing listens there.
-                let listener = std::net::TcpListener::bind((HOST, 0)).unwrap();
-                return listener.local_addr().unwrap().port();
+                // Nothing listens there, and the system gives it to no other test.
+                return 1;
             }
             let (script, scene) = (Arc::clone(&self.0.script), scene.to_owned());
             self.0.serve(move || stage(&*script, &scene))

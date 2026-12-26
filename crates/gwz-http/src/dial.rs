@@ -1,0 +1,229 @@
+//! Connecting: the look-up of the name, TCP and the encryption, on a thread of its own.
+
+use std::fmt;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Instant;
+
+use gwz_connect::{CallContext, Failure, FailureKind, Report, Stall, within};
+use gwz_pool::{Key, Opener, Place};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use tokio::net::TcpStream;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot;
+use tokio_rustls::TlsConnector;
+
+use crate::link::{Conn, Watched};
+use crate::tls::{self, Trust};
+use crate::{Limits, Settings, reach};
+
+pub(crate) const LATE: &str = "the server was silent for too long";
+
+type LookUp = fn(&str, u16) -> std::io::Result<Vec<SocketAddr>>;
+
+fn system(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+/// Opens and closes the connections of a pool.
+pub(crate) struct Dial {
+    limits: Limits,
+    /// How a name is looked up: by the system, but in a test.
+    look_up: LookUp,
+    trust: Arc<Trust>,
+    /// Waits for the sockets of all connections, on one thread. Made for the first one.
+    reactor: Mutex<Option<Arc<Runtime>>>,
+}
+
+/// Lets go of the runtime. The last to do so, of the connector and the threads that
+/// connect, shuts it down, without waiting for what cannot be stopped.
+fn let_go(runtime: Arc<Runtime>) {
+    if let Some(runtime) = Arc::into_inner(runtime) {
+        runtime.shutdown_background();
+    }
+}
+
+impl fmt::Debug for Dial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dial").finish_non_exhaustive()
+    }
+}
+
+impl Dial {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        Self {
+            limits: settings.limits,
+            look_up: system,
+            trust: Arc::new(Trust::new(settings)),
+            reactor: Mutex::default(),
+        }
+    }
+
+    fn reactor(&self) -> Result<Arc<Runtime>, Failure> {
+        let mut reactor = self.reactor.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(runtime) = reactor.as_ref() {
+            return Ok(Arc::clone(runtime));
+        }
+        let mut builder = Builder::new_multi_thread();
+        let builder = builder.worker_threads(1).thread_name("gwz-http");
+        let runtime = builder.enable_all().build().map_err(no_room)?;
+        Ok(Arc::clone(reactor.insert(Arc::new(runtime))))
+    }
+
+    /// Connects on a thread of its own and waits for it only as long as `context` and
+    /// the limits allow.
+    fn connect(&self, key: &Key, context: &CallContext) -> Result<Conn, Failure> {
+        let runtime = self.reactor()?;
+        let stall = Arc::new(Stall::new(self.limits.silence, LATE));
+        let secure = key.scheme == "https";
+        let trust = secure.then(|| Arc::clone(&self.trust));
+        let look_up = self.look_up;
+        let (host, port, moved) = (key.host.clone(), key.port, Arc::clone(&stall));
+        let (mut found, answer) = oneshot::channel();
+        let named = thread::Builder::new().name("gwz-http-connect".into());
+        let spawned = named.spawn(move || {
+            runtime.block_on(async move {
+                let done = tokio::select! {
+                    biased;
+                    // The caller has left: what was begun is dropped, and so closed.
+                    () = found.closed() => return,
+                    done = dial(look_up, &host, port, trust, moved) => done,
+                };
+                // Nobody takes it if the caller left just now.
+                drop(found.send(done));
+            });
+            let_go(runtime);
+        });
+        spawned.map_err(no_room)?;
+        let started = Instant::now();
+        // None for a limit that no clock reaches.
+        let deadline = started.checked_add(self.limits.connect);
+        let limited = match deadline {
+            Some(deadline) => context.with_deadline(deadline),
+            None => context.clone(),
+        };
+        let answered = within(&limited, &stall, answer).map_err(|failure| {
+            context.check().err().unwrap_or_else(|| {
+                if deadline.is_none_or(|deadline| Instant::now() < deadline) {
+                    return failure;
+                }
+                let text = "connecting to the server took too long";
+                Failure::new(FailureKind::TimedOut, text)
+            })
+        });
+        let mut conn = answered?.map_err(|_| {
+            let text = "the connection ended while it was made";
+            Failure::new(FailureKind::ConnectionLost, text)
+        })??;
+        conn.connecting = started.elapsed();
+        Ok(conn)
+    }
+}
+
+impl Drop for Dial {
+    fn drop(&mut self) {
+        let reactor = self.reactor.get_mut();
+        if let Some(runtime) = reactor.unwrap_or_else(PoisonError::into_inner).take() {
+            let_go(runtime);
+        }
+    }
+}
+
+fn no_room(error: std::io::Error) -> Failure {
+    let text = "the system has no room for another connection";
+    Failure::new(FailureKind::Busy, text).with_source(error)
+}
+
+/// The look-up of the name and the check of the certificate block the thread.
+async fn dial(
+    look_up: LookUp,
+    host: &str,
+    port: u16,
+    trust: Option<Arc<Trust>>,
+    stall: Arc<Stall>,
+) -> Result<Conn, Failure> {
+    let unreachable = |error: std::io::Error| {
+        let text = "no connection to the server could be made";
+        Failure::new(FailureKind::Unreachable, text).with_source(error)
+    };
+    let places = look_up(host, port).map_err(unreachable)?;
+    stall.moved();
+    let places = reach::take_turns(places.into_iter());
+    let socket = reach::first(places, TcpStream::connect).await;
+    let socket = socket.map_err(unreachable)?;
+    stall.moved();
+    // Only a matter of speed.
+    let _ = socket.set_nodelay(true);
+    let socket = socket.into_std().map_err(unreachable)?;
+    let look = socket.try_clone().map_err(unreachable)?;
+    let socket = TcpStream::from_std(socket).map_err(unreachable)?;
+    let mut stream = Watched {
+        inner: Box::new(socket),
+        stall: Arc::clone(&stall),
+        heard: Arc::default(),
+        taken: 0,
+    };
+    let heard = Arc::new(AtomicU64::new(0));
+    if let Some(trust) = trust {
+        let name = ServerName::try_from(host.to_owned()).map_err(|_| {
+            let text = "the address has a host name that no certificate can be for";
+            Failure::new(FailureKind::ServerIdentity, text)
+        })?;
+        let connector = TlsConnector::from(trust.config()?);
+        let secured = connector.connect(name, stream).await;
+        stream = Watched {
+            inner: Box::new(secured.map_err(tls::failed)?),
+            stall: Arc::clone(&stall),
+            heard: Arc::clone(&heard),
+            taken: 0,
+        };
+    } else {
+        stream.heard = Arc::clone(&heard);
+    }
+    let (sender, link) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|error| {
+            let text = "the connection to the server was lost";
+            Failure::new(FailureKind::ConnectionLost, text).with_source(error)
+        })?;
+    Ok(Conn {
+        sender,
+        link: Some(link),
+        look,
+        stall,
+        heard,
+        connecting: Default::default(),
+    })
+}
+
+impl Opener for Dial {
+    type Connection = Conn;
+    type Proof = ();
+
+    fn open(&self, key: &Key, _: &(), context: &CallContext) -> Result<Conn, Failure> {
+        context.check()?;
+        let started = Instant::now();
+        self.connect(key, context).map_err(|failure| {
+            let connecting = started.elapsed();
+            failure.with_report(Report {
+                connecting,
+                ..Report::default()
+            })
+        })
+    }
+
+    fn close(&self, connection: Conn, place: Place) {
+        drop(connection);
+        drop(place);
+    }
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(test)] {
+        mod tests;
+    }
+}

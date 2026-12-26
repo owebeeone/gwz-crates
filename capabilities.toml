@@ -35,7 +35,7 @@ users = ["gwz-core", "gwz-cli"]
 name = "test that a connector keeps its contract"
 owner = "gwz-connect-testkit"
 entry = "contract"
-users = ["gwz-ssh"]
+users = ["gwz-ssh", "gwz-http"]
 
 [[capability]]
 name = "stand in for a connector in a test"
@@ -77,4 +77,16 @@ users = ["gwz-cli", "gwz-py"]
 name = "keep and lend connections under a limit"
 owner = "gwz-pool"
 entry = "Pool"
-users = ["gwz-ssh"]
+users = ["gwz-ssh", "gwz-http"]
+
+[[capability]]
+name = "wait for a future under a call's context, without a runtime"
+owner = "gwz-connect"
+entry = "within"
+users = ["gwz-ssh", "gwz-http"]
+
+[[capability]]
+name = "reach a remote over HTTPS or HTTP"
+owner = "gwz-http"
+entry = "Http"
+users = ["planned: 5.7"]

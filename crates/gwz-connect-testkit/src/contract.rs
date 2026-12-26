@@ -166,6 +166,10 @@ const LOSSES: [(At, &str); 3] = [
 /// panics with the promise it breaks. `address` gives the address of a scene;
 /// behind it a far end acts as [`far_end`] says. All scenes are on one host. `key`
 /// is a key file that this host accepts, for a connector that signs in with one.
+///
+/// A connector that holds a whole request until the first read cannot wait in a write
+/// or notice a loss there. For it `address` gives, for `hang-write` and `lose-write`,
+/// an address without a host, and those two are not tried.
 pub fn contract(connector: &dyn Connector, address: &dyn Fn(&str) -> Address, key: Option<&Path>) {
     let shape = connector.shape(&address("rounds"));
     let mut bench = Bench {
@@ -393,6 +397,9 @@ impl Bench<'_> {
             Err(failure) => self.check("lose-open", &failure, FailureKind::ConnectionLost),
         }
         for (at, scene) in LOSSES {
+            if at == At::Write && (self.address)(scene).host().is_none() {
+                continue;
+            }
             for push in [false, true] {
                 let mut exchange = self.begin(scene, push);
                 let attempts = exchange.report().attempts;
@@ -437,6 +444,9 @@ impl Bench<'_> {
             self.check_pushes("hang-list");
         }
         for (at, scene) in SILENCES {
+            if at == At::Write && (self.address)(scene).host().is_none() {
+                continue;
+            }
             for push in [false, true] {
                 let ready = || {
                     let mut exchange = self.begin(scene, push);

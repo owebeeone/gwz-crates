@@ -38,9 +38,8 @@ async fn an_address_that_does_not_answer_costs_little() {
 
 #[tokio::test]
 async fn one_that_refuses_costs_nothing_and_all_of_them_fail() {
-    let closed = TcpListener::bind(HERE).await.unwrap();
-    let refuses = closed.local_addr().unwrap();
-    drop(closed);
+    // Nothing listens there, and the system gives the port to no other test.
+    let refuses = SocketAddr::from(([127, 0, 0, 1], 1));
     let good = TcpListener::bind(HERE).await.unwrap();
     let good = good.local_addr().unwrap();
     let socket = reach([refuses, refuses, good].into_iter()).await.unwrap();

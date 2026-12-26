@@ -125,6 +125,12 @@ fn a_server_on_windows_gets_a_connection_for_each_exchange() {
     for service in [Service::UploadPackList, Service::ReceivePackList] {
         for _ in 0..2 {
             assert!(!whole(&connector, port, service).reused);
+            // The server notices the end of a connection a little after it.
+            let late = Instant::now() + Duration::from_secs(5);
+            while far.seen.live.load(Ordering::SeqCst) > 0 {
+                assert!(Instant::now() < late, "the connection stays open");
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
     assert_eq!(connections(&far), 4);

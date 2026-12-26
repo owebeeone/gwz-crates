@@ -1,0 +1,147 @@
+//! Which servers are trusted, and why one is not.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use gwz_connect::{Failure, FailureKind};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use rustls::{AlertDescription, CertificateError, ClientConfig, Error, RootCertStore};
+
+use crate::Settings;
+
+cfg_if::cfg_if! {
+    if #[cfg(any(windows, target_os = "macos"))] {
+        mod system;
+        use system::verifier;
+    } else {
+        mod der;
+        mod openssl;
+        use openssl::verifier;
+    }
+}
+
+/// What to trust. It is read once, at the first connection that needs it.
+pub(crate) struct Trust {
+    /// The file that the user named, and the variable that names it.
+    file: Option<(&'static str, PathBuf)>,
+    /// The folders that the user named.
+    folders: Option<std::ffi::OsString>,
+    config: OnceLock<Result<Arc<ClientConfig>, (FailureKind, String)>>,
+}
+
+impl Trust {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let named = |name, file: &Option<PathBuf>| file.clone().map(|file| (name, file));
+        Self {
+            file: named("GIT_SSL_CAINFO", &settings.git_ssl_cainfo)
+                .or_else(|| named("SSL_CERT_FILE", &settings.ssl_cert_file)),
+            folders: settings.ssl_cert_dir.clone(),
+            config: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn config(&self) -> Result<Arc<ClientConfig>, Failure> {
+        let built = self.config.get_or_init(|| self.build());
+        built
+            .clone()
+            .map_err(|(kind, text)| Failure::new(kind, text))
+    }
+
+    fn build(&self) -> Result<Arc<ClientConfig>, (FailureKind, String)> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier = verifier(self, Arc::clone(&provider))?;
+        let builder = ClientConfig::builder_with_provider(provider);
+        let builder = builder.with_safe_default_protocol_versions();
+        let builder = builder.map_err(|_| unusable())?.dangerous();
+        let builder = builder.with_custom_certificate_verifier(verifier);
+        Ok(Arc::new(builder.with_no_client_auth()))
+    }
+
+    /// The certificates of the file that the user named, if they named one.
+    fn named(&self) -> Result<Vec<CertificateDer<'static>>, (FailureKind, String)> {
+        let Some((variable, file)) = &self.file else {
+            return Ok(Vec::new());
+        };
+        read(file).ok_or_else(|| {
+            let text = format!("the certificate file that {variable} names cannot be read");
+            (FailureKind::BadSetting, text)
+        })
+    }
+}
+
+/// The certificates in `file`, if it can be read and holds any. An entry that is none
+/// is passed over, as OpenSSL does.
+fn read(file: &Path) -> Option<Vec<CertificateDer<'static>>> {
+    let found = CertificateDer::pem_file_iter(file).ok()?;
+    let is_one = |certificate: &CertificateDer<'static>| {
+        RootCertStore::empty().add(certificate.clone()).is_ok()
+    };
+    let found: Vec<_> = found.filter_map(Result::ok).filter(is_one).collect();
+    (!found.is_empty()).then_some(found)
+}
+
+fn unusable() -> (FailureKind, String) {
+    let text = "the system's trusted certificates cannot be used".to_owned();
+    (FailureKind::ServerIdentity, text)
+}
+
+/// Why the encryption could not be agreed on.
+pub(crate) fn failed(error: io::Error) -> Failure {
+    let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+    let (kind, text) = match cause {
+        Some(Error::InvalidCertificate(why)) => (FailureKind::ServerIdentity, refused(why)),
+        Some(
+            Error::PeerIncompatible(_)
+            | Error::AlertReceived(
+                AlertDescription::HandshakeFailure
+                | AlertDescription::ProtocolVersion
+                | AlertDescription::InsufficientSecurity,
+            ),
+        ) => (
+            FailureKind::ServerRefused,
+            "the server's encryption is too old (gwz needs TLS 1.2 with modern ciphers, or \
+             TLS 1.3)",
+        ),
+        Some(_) => (
+            FailureKind::Protocol,
+            "no encrypted connection could be agreed on with the server",
+        ),
+        None => (
+            FailureKind::ConnectionLost,
+            "the connection was lost while the encryption was agreed on",
+        ),
+    };
+    Failure::new(kind, text).with_source(error)
+}
+
+/// Which of the three things is wrong with a certificate.
+fn refused(why: &CertificateError) -> &'static str {
+    use CertificateError as Why;
+    match why {
+        Why::NotValidForNameContext { presented, .. } if presented.is_empty() => {
+            "the server's certificate names no host where it counts: it has to be made again, \
+             with the host in subjectAltName"
+        }
+        Why::NotValidForName | Why::NotValidForNameContext { .. } => {
+            "the server's certificate is not for this host name"
+        }
+        Why::Expired
+        | Why::ExpiredContext { .. }
+        | Why::NotValidYet
+        | Why::NotValidYetContext { .. } => OUT_OF_DATE,
+        // macOS has these two only by number: errSecCertificateExpired and NotValidYet.
+        Why::Other(other)
+            if ["-67818", "-67819"]
+                .iter()
+                // The words end with it; the certificate's name may be among them.
+                .any(|number| other.to_string().ends_with(&format!(": {number}"))) =>
+        {
+            OUT_OF_DATE
+        }
+        _ => "the server's certificate is not trusted",
+    }
+}
+
+const OUT_OF_DATE: &str = "the server's certificate is out of date, or not valid yet";

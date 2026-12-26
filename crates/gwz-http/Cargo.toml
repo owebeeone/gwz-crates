@@ -1,0 +1,36 @@
+[package]
+name = "gwz-http"
+description = "Reaches Git remotes over HTTPS and HTTP for GWZ, checking the server's certificate and sharing connections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+# Encryption. The feature lets a build on Windows do without NASM installed.
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
+bytes = "1"
+cfg-if = "1"
+gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
+gwz-git-url = { version = "0.2.0", path = "../gwz-git-url" }
+gwz-pool = { version = "0.2.0", path = "../gwz-pool" }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+# The system's own check of certificates.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+gwz-connect-testkit = { path = "../gwz-connect-testkit" }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+
+[lints]
+workspace = true
