@@ -6,9 +6,11 @@ use std::thread;
 use gwz_connect::{Connector, FailureKind, IdentityKind};
 use gwz_git_url::{Platform, parse};
 use gwz_ssh::{AgentPlace, Settings, Ssh};
+use russh::Preferred;
+use russh::keys::{Algorithm, HashAlg};
 
 use crate::far::stand_in::{self, Mood};
-use crate::far::{Act, At, Far, HOST, RIGHT_HOST, address, context, fails, open, public};
+use crate::far::{Act, At, Conduct, Far, HOST, RIGHT_HOST, address, context, fails, open, public};
 
 fn good(name: &str) -> Far {
     Far::new(name, Mood::Signs, |_, _| Vec::new())
@@ -158,4 +160,55 @@ fn the_user_is_that_of_the_address_or_git() {
     let mut users = far.seen.users.lock().unwrap().clone();
     users.dedup();
     assert_eq!(users, ["me", "a b", "git"]);
+}
+
+/// L18: host keys of the other kinds, listed in `known_hosts`, in a real handshake.
+#[test]
+fn an_rsa_and_an_ecdsa_host_key_are_checked() {
+    let far = good("host-keys");
+    let sha2 = [HashAlg::Sha512, HashAlg::Sha256].map(|hash| Algorithm::Rsa { hash: Some(hash) });
+    for (kind, bits, algorithms) in [("rsa", "2048", Some(sha2.to_vec())), ("ecdsa", "256", None)] {
+        let host = stand_in::made(&far.folder, kind, kind, bits);
+        let listed = host.public_key().to_openssh().unwrap();
+        far.know(&format!("{HOST} {listed}\n"));
+        let port = far.serve(move || {
+            // Not RSA with SHA-1.
+            let knows = algorithms.clone().map(|key| Preferred {
+                key: key.into(),
+                ..Preferred::DEFAULT
+            });
+            Conduct {
+                host: Some(host.clone()),
+                knows,
+                ..Conduct::new(At::Never, Act::Hang)
+            }
+        });
+        let opened = open(&far.connector(), &context(), &address(port, "/r"));
+        opened
+            .map(drop)
+            .unwrap_or_else(|failure| panic!("{kind}: {failure}"));
+    }
+}
+
+/// L25: `~/.ssh/config` is not read, though it would lead elsewhere.
+#[test]
+fn the_ssh_config_of_the_user_is_not_read() {
+    let far = good("config");
+    let port = far.stops(At::Never, Act::Hang);
+    // Nothing is to come here: it ends every connection.
+    let elsewhere = far.stops(At::Accept, Act::Lose);
+    let other = far.key_file("other", 3);
+    let config = format!(
+        "Host *\n  HostName nowhere.invalid\n  Port {elsewhere}\n  User other\n  \
+         IdentityFile {}\n  IdentitiesOnly yes\n",
+        other.display()
+    );
+    std::fs::write(far.folder.join(".ssh/config"), config).unwrap();
+    // Without a user name, which a configuration could give.
+    let text = format!("ssh://{HOST}:{port}/r");
+    let exchange = open(&far.connector(), &context(), &parse(&text, Platform::Unix)).unwrap();
+    assert_eq!(exchange.report().identity, Some(IdentityKind::Agent));
+    assert_eq!(*far.seen.users.lock().unwrap().last().unwrap(), "git");
+    // The key of the agent, and not the file.
+    assert_eq!(far.offers(), [1]);
 }

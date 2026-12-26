@@ -7,9 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{SHA256, digest};
+use gwz_connect::{CallContext, Cancel};
+use gwz_process::Program;
 use russh::keys::ssh_key::Signature;
 use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
 use russh::keys::ssh_key::public::SkEd25519;
@@ -56,6 +58,20 @@ pub struct StandIn {
 pub fn key(number: u8) -> PrivateKey {
     let secret = Ed25519PrivateKey::from_bytes(&[number; 32]);
     Ed25519Keypair::from(secret).into()
+}
+
+/// A new key of a kind that `key` cannot make, from `ssh-keygen`, which writes it
+/// as `name` in `folder`.
+pub fn made(folder: &Path, name: &str, kind: &str, bits: &str) -> PrivateKey {
+    let path = folder.join(name);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let made = Program::new("ssh-keygen")
+        .args(["-q", "-N", "", "-t", kind, "-b", bits, "-f"])
+        .arg(&path)
+        .run(&CallContext::new(Cancel::new(), Some(deadline)), 1 << 16)
+        .unwrap();
+    assert!(made.status.success(), "{name}: {made:?}");
+    PrivateKey::from_openssh(std::fs::read(path).unwrap()).unwrap()
 }
 
 /// A key as it is listed, and what signs for it.

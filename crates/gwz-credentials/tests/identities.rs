@@ -21,7 +21,7 @@ use russh::keys::ssh_key::private::{KeypairData, SkEd25519};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, PublicKeyOrCertificate};
 use russh::server::{Auth, Config, Handler, PublicKeyOffer, VerifiedPublicKey, run_stream};
 use russh::{Error, client};
-use stand_in::{Held, Mood, blob, key, odd_keys, start};
+use stand_in::{Held, Mood, blob, key, made, odd_keys, start};
 
 const PASSPHRASE: &str = "not told";
 
@@ -390,24 +390,28 @@ fn the_file_is_read_anew_and_the_home_folder_is_the_one_given() {
 #[tokio::test]
 async fn all_of_the_agent_is_offered_in_its_order() {
     let folder = Folder::new("all");
-    let rsa = folder.made("rsa", "", &["-t", "rsa", "-b", "2048"]);
-    let rsa = PrivateKey::from_openssh(fs::read(rsa).unwrap()).unwrap();
+    let rsa = made(&folder.0, "rsa", "rsa", "2048");
+    let curves = ["256", "384", "521"].map(|bits| made(&folder.0, bits, "ecdsa", bits));
     let certificate = certified(4);
     let (device, touched) = Held::in_device(5);
-    let held = vec![
+    let mut held = vec![
         key(3).into(),
         rsa.clone().into(),
         Held::certified(key(4), &certificate),
         device,
         key(1).into(),
     ];
-    let expected: Vec<Identity> = vec![
+    let mut expected: Vec<Identity> = vec![
         key(3).public_key().clone().into(),
         rsa.public_key().clone().into(),
         certificate.into(),
         touched.into(),
         key(1).public_key().clone().into(),
     ];
+    for curve in curves {
+        expected.push(curve.public_key().clone().into());
+        held.push(curve.into());
+    }
     let agent = start(&folder.0, held, Mood::Signs);
     let place = AgentPlace::Only(agent.place.clone());
     let mut found = Identities::find(None, &place).await.unwrap();

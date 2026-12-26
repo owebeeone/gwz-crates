@@ -16,7 +16,7 @@ use gwz_connect_testkit::Step;
 use gwz_git_url::{Address, Platform, parse};
 use gwz_ssh::{AgentPlace, Limits, Settings, Ssh};
 use russh::keys::ssh_key::LineEnding;
-use russh::keys::{PublicKey, PublicKeyBase64};
+use russh::keys::{PrivateKey, PublicKey, PublicKeyBase64};
 use russh::server::{
     Auth, Config, Handle, Handler, Msg, PublicKeyOffer, Session, VerifiedPublicKey, run_stream,
 };
@@ -71,6 +71,8 @@ pub struct Conduct {
     pub at: At,
     pub act: Act,
     pub host_key: u8,
+    /// Instead of the key of that number.
+    pub host: Option<PrivateKey>,
     /// Instead of asking the script.
     pub steps: Option<Vec<Step>>,
     /// Which service of a connection is the first that this is about.
@@ -103,6 +105,7 @@ impl Conduct {
             at,
             act,
             host_key: RIGHT_HOST,
+            host: None,
             steps: None,
             from: 1,
             knows: None,
@@ -415,7 +418,7 @@ async fn attend(mut socket: TcpStream, mut conduct: Conduct, script: Arc<Script>
     });
     seen.lines.lock().unwrap().push(Arc::clone(&line));
     let mut config = Config::default();
-    config.keys = vec![key(conduct.host_key)];
+    config.keys = vec![conduct.host.take().unwrap_or_else(|| key(conduct.host_key))];
     config.auth_rejection_time = Duration::ZERO;
     config.server_id = SshId::Standard(conduct.name.into());
     config.preferred = conduct.knows.take().unwrap_or_default();

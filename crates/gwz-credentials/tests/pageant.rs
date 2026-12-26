@@ -15,7 +15,10 @@ cfg_if::cfg_if! {
         use gwz_process::Program;
         use pageant::wmmessage::is_pageant_running;
         use russh::Signer;
-        use stand_in::{Mood, StandIn, key, start};
+        use russh::keys::HashAlg;
+        use russh::keys::signature::Verifier;
+        use russh::keys::ssh_key::Signature;
+        use stand_in::{Mood, StandIn, key, made, start};
 
         /// The window, which goes with this.
         struct Window(Cancel, Option<std::thread::JoinHandle<()>>);
@@ -63,17 +66,31 @@ cfg_if::cfg_if! {
             assert!(matches!(error, IdentitiesError::Agent(AgentError::NoPipe)), "{error:?}");
 
             let folder = std::env::temp_dir().join(format!("gwz-pageant-{}", std::process::id()));
-            let agent = start(&folder.join("signs"), vec![key(1), key(2)], Mood::Signs);
+            std::fs::create_dir_all(&folder).unwrap();
+            let rsa = made(&folder, "rsa", "rsa", "2048");
+            let ecdsa = made(&folder, "ecdsa", "ecdsa", "256");
+            let held = vec![key(1), key(2), rsa.clone(), ecdsa.clone()];
+            let agent = start(&folder.join("signs"), held, Mood::Signs);
             let set = AgentPlace::Usual(Some(agent.place.clone()));
             let found = Identities::find(None, &set).await.unwrap();
-            assert_eq!(found.offers().len(), 2);
+            assert_eq!(found.offers().len(), 4);
             let window = tokio::task::block_in_place(|| Window::new(&agent));
             let mut found = Identities::find(None, &usual).await.unwrap();
-            assert_eq!(found.offers().len(), 2);
-            let offer = found.offers()[1].offer().clone();
-            let signed = found.auth_sign(&offer, None, b"data".to_vec()).await.unwrap();
-            assert!(signed.starts_with(b"data") && signed.len() > 80);
-            assert_eq!(agent.asked.load(Ordering::SeqCst), 3);
+            assert_eq!(found.offers().len(), 4);
+            for (number, mine, hash, algorithm) in [
+                (1, key(2), None, "ssh-ed25519"),
+                (2, rsa, Some(HashAlg::Sha512), "rsa-sha2-512"),
+                (3, ecdsa, None, "ecdsa-sha2-nistp256"),
+            ] {
+                let offer = found.offers()[number].offer().clone();
+                let signed = found.auth_sign(&offer, hash, b"data".to_vec()).await.unwrap();
+                // What is signed, then the length of the signature and the signature.
+                assert!(signed.starts_with(b"data"), "{algorithm}");
+                let signature = Signature::try_from(&signed[8..]).unwrap();
+                assert_eq!(signature.algorithm().as_str(), algorithm);
+                mine.public_key().key_data().verify(b"data", &signature).unwrap();
+            }
+            assert_eq!(agent.asked.load(Ordering::SeqCst), 5);
             tokio::task::block_in_place(|| drop(window));
 
             let agent = start(&folder.join("silent"), vec![key(1)], Mood::Silent);

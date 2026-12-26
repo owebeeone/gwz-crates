@@ -26,10 +26,6 @@ const SERVER_LATE: &str =
 const AGENT_LATE: &str =
     "the SSH agent did not answer in time; it may be waiting for you to allow the use of a key";
 
-/// How long Git's credential helpers may take for one answer, as for HTTPS: enough to
-/// sign in in a window that they open.
-const HELPER_LIMIT: Duration = Duration::from_secs(300);
-
 /// How often to look whether the server has hung up while the agent is asked and
 /// something of the server's is unread.
 const LOOK: Duration = Duration::from_millis(100);
@@ -353,7 +349,7 @@ impl Session {
                         credential helper is asked";
             return Err(tried.refusal(Some(format!("{only}, and {text}"))));
         };
-        let call = context.with_deadline(Instant::now() + HELPER_LIMIT);
+        let call = context.with_deadline(Instant::now() + self.limits.helper);
         let answer = fill(&call, Program::new(git), &address, Some(user));
         context.check()?;
         let answer = answer.map_err(|error| {

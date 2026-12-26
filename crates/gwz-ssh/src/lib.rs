@@ -93,6 +93,10 @@ pub struct Limits {
     /// How long an SSH agent may take for its keys or for a signature, which may wait for a
     /// person: 2 minutes, after which most servers give up too.
     pub agent: Duration,
+    /// How long Git's credential helpers may take for one answer: 5 minutes, as for HTTPS,
+    /// which is enough to sign in in a window that they open. It holds also when `silence`
+    /// is `None`.
+    pub helper: Duration,
     /// How long nobody may hear anything while somebody is at work: 10 minutes. That is
     /// the caller between two calls, such as Git when it makes a pack, and the server at the
     /// end of a push, whose hooks may still run.
@@ -109,6 +113,7 @@ impl Default for Limits {
         Self {
             silence: Some(Duration::from_secs(9)),
             agent: Duration::from_secs(120),
+            helper: Duration::from_secs(300),
             work: Duration::from_secs(600),
             life: Duration::from_secs(60),
         }

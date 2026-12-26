@@ -471,6 +471,41 @@ fn a_helper_is_asked_while_the_server_waits_and_a_cancel_ends_it() {
     assert!(spent < Duration::from_secs(5), "{spent:?}");
 }
 
+/// L16a: a helper has a limit of its own, also when the server has none.
+#[test]
+fn a_helper_has_a_limit_of_its_own() {
+    let far = holding("helper-hangs", &[], Mood::Signs);
+    let port = far.serve(|| Conduct {
+        password: Some("p"),
+        keyless: true,
+        ..Conduct::new(At::Never, Act::Hang)
+    });
+    let connector = Ssh::new(Settings {
+        git: Some(far.git(Some("20000\nusername=me\npassword=p\n"))),
+        limits: Limits {
+            silence: None,
+            helper: SILENCE,
+            ..Limits::default()
+        },
+        ..far.settings()
+    });
+    let started = Instant::now();
+    // No deadline, so that only the limit of the helper can end the wait.
+    let forever = CallContext::new(Cancel::new(), None);
+    let opened = open(&connector, &forever, &address(port, "/r"));
+    let failure = opened.map(drop).expect_err("the helper was waited for");
+    assert_eq!(failure.kind(), FailureKind::TimedOut, "{failure}");
+    assert!(
+        failure.to_string().contains("takes only passwords"),
+        "{failure}"
+    );
+    let spent = started.elapsed();
+    assert!(
+        spent >= SILENCE && spent < Duration::from_secs(10),
+        "{spent:?}"
+    );
+}
+
 #[test]
 fn an_agent_with_a_key_that_cannot_be_used_still_signs_in() {
     let mut keys: Vec<_> = odd_keys().into_iter().map(Held::odd).collect();
