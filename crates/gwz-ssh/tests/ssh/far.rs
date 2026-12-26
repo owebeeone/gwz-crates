@@ -514,14 +514,14 @@ impl Guest {
                 return true;
             }
             act @ (Act::Busy | Act::Goodbye) => {
-                let line = Arc::clone(&self.line);
                 let reason = match act {
                     Act::Busy => Disconnect::TooManyConnections,
                     _ => Disconnect::ProtocolError,
                 };
-                tokio::spawn(async move { line.say_goodbye(reason).await });
-                // The session sends it once this returns: after a key was welcomed,
-                // and before the signature made with it arrives.
+                // In the queue before the answer, so that the session sends it once this
+                // returns: after a key was welcomed, and before the signature made with it
+                // arrives. Later the sign-in would have succeeded.
+                self.line.say_goodbye(reason).await;
                 return true;
             }
         }
