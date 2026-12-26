@@ -61,9 +61,8 @@ fn whole(connector: &Http, context: &CallContext, address: &Address) -> Result<(
     Ok(())
 }
 
-/// `name` is the test's own: its folder of certificates goes with it.
-fn connector_for(name: &str, limits: Limits) -> (Http, Box<dyn std::any::Any>) {
-    let trust = trusted(name);
+fn connector_for(limits: Limits) -> (Http, Box<dyn std::any::Any>) {
+    let trust = trusted("stops-client");
     (
         Http::new(settings(Some(&trust.file), limits)),
         Box::new(trust),
@@ -115,7 +114,7 @@ fn a_silent_server_is_given_up_on_at_every_stage() {
         silence: Some(limit),
         ..Limits::default()
     };
-    let (connector, _files) = connector_for("stops-client-silent", limits);
+    let (connector, _files) = connector_for(limits);
     let trust = trusted("stops-silence");
     let connector_of_trust = Http::new(settings(Some(&trust.file), limits));
     let mute = serve(Mode::Mute, |_| Vec::new());
@@ -164,7 +163,7 @@ fn a_slow_answer_is_not_a_silent_one() {
         silence: Some(Duration::from_millis(400)),
         ..Limits::default()
     };
-    let (connector, _files) = connector_for("stops-client-second", limits);
+    let (connector, _files) = connector_for(limits);
     let started = Instant::now();
     whole(&connector, &crate::far::context(), &server.address("r")).unwrap();
     assert!(started.elapsed() >= Duration::from_millis(900));
@@ -177,7 +176,7 @@ fn connecting_has_a_limit_also_without_one_on_silence() {
         connect: Duration::from_millis(500),
         ..Limits::default()
     };
-    let (connector, _files) = connector_for("stops-client-third", limits);
+    let (connector, _files) = connector_for(limits);
     let mute = serve(Mode::Mute, |_| Vec::new());
     let mut cases = vec![mute.address("r")];
     let hanging = unanswering();
