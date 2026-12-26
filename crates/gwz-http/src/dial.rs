@@ -17,11 +17,13 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use tokio_rustls::TlsConnector;
 
-use crate::link::{Conn, Watched};
+use crate::link::{Conn, Stream, Watched};
+use crate::proxy::Hop;
 use crate::tls::{self, Trust};
-use crate::{Limits, Settings, reach};
+use crate::{Limits, Settings, reach, tunnel};
 
 pub(crate) const LATE: &str = "the server was silent for too long";
+const LATE_VIA: &str = "the proxy, or the server behind it, was silent for too long";
 
 type LookUp = fn(&str, u16) -> std::io::Result<Vec<SocketAddr>>;
 
@@ -35,6 +37,8 @@ pub(crate) struct Dial {
     /// How a name is looked up: by the system, but in a test.
     look_up: LookUp,
     trust: Arc<Trust>,
+    /// The program's version, which a proxy is told.
+    version: Arc<str>,
     /// Waits for the sockets of all connections, on one thread. Made for the first one.
     reactor: Mutex<Option<Arc<Runtime>>>,
 }
@@ -59,6 +63,7 @@ impl Dial {
             limits: settings.limits,
             look_up: system,
             trust: Arc::new(Trust::new(settings)),
+            version: settings.version.as_str().into(),
             reactor: Mutex::default(),
         }
     }
@@ -76,11 +81,16 @@ impl Dial {
 
     /// Connects on a thread of its own and waits for it only as long as `context` and
     /// the limits allow.
-    fn connect(&self, key: &Key, context: &CallContext) -> Result<Conn, Failure> {
+    fn connect(&self, key: &Key, via: Option<Hop>, context: &CallContext) -> Result<Conn, Failure> {
         let runtime = self.reactor()?;
-        let stall = Arc::new(Stall::new(self.limits.silence, LATE));
-        let secure = key.scheme == "https";
-        let trust = secure.then(|| Arc::clone(&self.trust));
+        let late = if via.is_some() { LATE_VIA } else { LATE };
+        let stall = Arc::new(Stall::new(self.limits.silence, late));
+        let route = Route {
+            secure: key.scheme == "https",
+            via,
+            trust: Arc::clone(&self.trust),
+            version: Arc::clone(&self.version),
+        };
         let look_up = self.look_up;
         let (host, port, moved) = (key.host.clone(), key.port, Arc::clone(&stall));
         let (mut found, answer) = oneshot::channel();
@@ -91,7 +101,7 @@ impl Dial {
                     biased;
                     // The caller has left: what was begun is dropped, and so closed.
                     () = found.closed() => return,
-                    done = dial(look_up, &host, port, trust, moved) => done,
+                    done = dial(look_up, &host, port, route, moved) => done,
                 };
                 // Nobody takes it if the caller left just now.
                 drop(found.send(done));
@@ -138,14 +148,47 @@ fn no_room(error: std::io::Error) -> Failure {
     Failure::new(FailureKind::Busy, text).with_source(error)
 }
 
-/// The look-up of the name and the check of the certificate block the thread.
-async fn dial(
+/// How a host is reached.
+struct Route {
+    /// Over TLS.
+    secure: bool,
+    via: Option<Hop>,
+    trust: Arc<Trust>,
+    version: Arc<str>,
+}
+
+fn watched(inner: Box<dyn Stream>, stall: &Arc<Stall>) -> Watched {
+    Watched {
+        inner,
+        stall: Arc::clone(stall),
+        heard: Arc::default(),
+        taken: 0,
+    }
+}
+
+/// TLS on `stream`, with a certificate for `host`.
+async fn encrypt(
+    stream: Watched,
+    host: &str,
+    trust: &Trust,
+    stall: &Arc<Stall>,
+) -> Result<Watched, Failure> {
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| {
+        let text = "the address has a host name that no certificate can be for";
+        Failure::new(FailureKind::ServerIdentity, text)
+    })?;
+    let connector = TlsConnector::from(trust.config()?);
+    let secured = connector.connect(name, stream).await;
+    Ok(watched(Box::new(secured.map_err(tls::failed)?), stall))
+}
+
+/// TCP to the first of `host`'s addresses that answers.
+async fn reach_host(
     look_up: LookUp,
     host: &str,
     port: u16,
-    trust: Option<Arc<Trust>>,
-    stall: Arc<Stall>,
-) -> Result<Conn, Failure> {
+    stall: &Stall,
+) -> Result<TcpStream, Failure> {
     let unreachable = |error: std::io::Error| {
         let text = "no connection to the server could be made";
         Failure::new(FailureKind::Unreachable, text).with_source(error)
@@ -154,36 +197,70 @@ async fn dial(
     stall.moved();
     let places = reach::take_turns(places.into_iter());
     let socket = reach::first(places, TcpStream::connect).await;
-    let socket = socket.map_err(unreachable)?;
+    socket.map_err(unreachable)
+}
+
+/// What a failure on the way to the proxy `hop` is called.
+fn of_proxy(failure: Failure, hop: &Hop) -> Failure {
+    let text = format!("{failure}; the proxy is the one that {} names", hop.source);
+    Failure::new(failure.kind(), text).with_source(failure)
+}
+
+/// The same for what names the server, which here is the proxy.
+fn as_proxy(failure: Failure) -> Failure {
+    let mut text = failure.to_string().replace("server", "proxy");
+    if failure.kind() == FailureKind::ServerIdentity {
+        text.push_str(" (gwz does not read http.proxySSLCAInfo)");
+    }
+    Failure::new(failure.kind(), text).with_source(failure)
+}
+
+/// The look-up of the name and the check of the certificate block the thread.
+async fn dial(
+    look_up: LookUp,
+    host: &str,
+    port: u16,
+    route: Route,
+    stall: Arc<Stall>,
+) -> Result<Conn, Failure> {
+    let via = route.via.as_ref();
+    let (first, number) = via.map_or((host, port), |hop| (&hop.host, hop.port));
+    let socket = reach_host(look_up, first, number, &stall).await;
+    let socket = socket.map_err(|failure| match via {
+        Some(hop) => of_proxy(as_proxy(failure), hop),
+        None => failure,
+    })?;
     stall.moved();
     // Only a matter of speed.
     let _ = socket.set_nodelay(true);
-    let socket = socket.into_std().map_err(unreachable)?;
-    let look = socket.try_clone().map_err(unreachable)?;
-    let socket = TcpStream::from_std(socket).map_err(unreachable)?;
-    let mut stream = Watched {
-        inner: Box::new(socket),
-        stall: Arc::clone(&stall),
-        heard: Arc::default(),
-        taken: 0,
+    let lost = |error: std::io::Error| {
+        let text = "the connection to the server was lost";
+        Failure::new(FailureKind::ConnectionLost, text).with_source(error)
     };
-    let heard = Arc::new(AtomicU64::new(0));
-    if let Some(trust) = trust {
-        let name = ServerName::try_from(host.to_owned()).map_err(|_| {
-            let text = "the address has a host name that no certificate can be for";
-            Failure::new(FailureKind::ServerIdentity, text)
-        })?;
-        let connector = TlsConnector::from(trust.config()?);
-        let secured = connector.connect(name, stream).await;
-        stream = Watched {
-            inner: Box::new(secured.map_err(tls::failed)?),
-            stall: Arc::clone(&stall),
-            heard: Arc::clone(&heard),
-            taken: 0,
-        };
-    } else {
-        stream.heard = Arc::clone(&heard);
+    let socket = socket.into_std().map_err(lost)?;
+    let look = socket.try_clone().map_err(lost)?;
+    let socket = TcpStream::from_std(socket).map_err(lost)?;
+    let mut stream = watched(Box::new(socket), &stall);
+    if let Some(hop) = via {
+        if hop.secure {
+            let encrypted = encrypt(stream, &hop.host, &route.trust, &stall).await;
+            stream = encrypted.map_err(|failure| of_proxy(as_proxy(failure), hop))?;
+        }
+        if route.secure {
+            let authority = match host.contains(':') {
+                true => format!("[{host}]:{port}"),
+                false => format!("{host}:{port}"),
+            };
+            tunnel::connect(&mut stream, hop, &authority, &route.version)
+                .await
+                .map_err(|failure| of_proxy(failure, hop))?;
+        }
     }
+    if route.secure {
+        stream = encrypt(stream, host, &route.trust, &stall).await?;
+    }
+    let heard = Arc::new(AtomicU64::new(0));
+    stream.heard = Arc::clone(&heard);
     let (sender, link) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|error| {
@@ -202,12 +279,12 @@ async fn dial(
 
 impl Opener for Dial {
     type Connection = Conn;
-    type Proof = ();
+    type Proof = Option<Hop>;
 
-    fn open(&self, key: &Key, _: &(), context: &CallContext) -> Result<Conn, Failure> {
+    fn open(&self, key: &Key, via: &Option<Hop>, context: &CallContext) -> Result<Conn, Failure> {
         context.check()?;
         let started = Instant::now();
-        self.connect(key, context).map_err(|failure| {
+        self.connect(key, via.clone(), context).map_err(|failure| {
             let connecting = started.elapsed();
             failure.with_report(Report {
                 connecting,

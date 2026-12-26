@@ -352,6 +352,15 @@ pub fn issued(issuer: &Held, name: &str, from: i64, to: i64) -> Held {
     Held { cert, key }
 }
 
+/// A server's certificate from `issuer` for several names.
+pub fn issued_for(issuer: &Held, names: &[&str]) -> Held {
+    let mut params = params(names, -1, 100);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, &issuer.cert, &issuer.key).unwrap();
+    Held { cert, key }
+}
+
 /// A server's certificate that signs itself and says that it is an authority's, as
 /// `openssl req -x509` makes it by default, which gives it no purpose either.
 pub fn self_signed(name: &str, from: i64, to: i64, purpose: bool) -> Held {
@@ -417,6 +426,7 @@ pub fn settings(file: Option<&PathBuf>, limits: Limits) -> Settings {
         git_ssl_cainfo: file.cloned(),
         ssl_cert_file: None,
         ssl_cert_dir: None,
+        proxies: Default::default(),
         limits,
     }
 }

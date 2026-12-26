@@ -15,6 +15,7 @@ use socket2::SockRef;
 
 use crate::dial::{Dial, LATE};
 use crate::link::{Whole, drive};
+use crate::proxy::Hop;
 use crate::{Http, Limits};
 
 /// The most of a request that is held.
@@ -39,6 +40,8 @@ pub(crate) struct Target {
     /// The repository's path, without a slash at its end.
     pub(crate) base: String,
     pub(crate) limit: NonZeroUsize,
+    /// The proxy on the way, if there is one.
+    pub(crate) via: Option<Hop>,
 }
 
 /// Where the answer is.
@@ -168,7 +171,7 @@ impl Started {
     fn borrow(&mut self, context: &CallContext) -> Result<(), Failure> {
         let (key, limit) = (&self.target.key, self.target.limit);
         loop {
-            let borrowed = self.pool.borrow(key, &(), limit, context);
+            let borrowed = self.pool.borrow(key, &self.target.via, limit, context);
             let mut lease = borrowed.inspect_err(|failure| {
                 if let Some(tried) = failure.report() {
                     self.report.attempts += tried.attempts;
@@ -226,22 +229,32 @@ impl Started {
     /// it.
     fn request(&self) -> Result<Request<Whole>, Failure> {
         let (name, base) = (self.name(), &self.target.base);
-        let builder = Request::builder()
+        // A proxy that is not tunnelled through is told the whole address.
+        let via = self.target.via.as_ref();
+        let forwarder = via.filter(|_| self.target.key.scheme == "http");
+        let start = match forwarder {
+            Some(_) => format!("http://{}", self.target.authority),
+            None => String::new(),
+        };
+        let mut builder = Request::builder()
             .header(header::HOST, &self.target.authority)
             .header(
                 header::USER_AGENT,
                 format!("git/2.0 (gwz {})", self.version),
             );
+        if let Some(authorization) = forwarder.and_then(|hop| hop.authorization.clone()) {
+            builder = builder.header(header::PROXY_AUTHORIZATION, authorization);
+        }
         // Git writes the service behind what the address may have of a query.
         let mark = if base.contains('?') { '&' } else { '?' };
         let builder = match self.lists() {
             true => builder
                 .method(Method::GET)
-                .uri(format!("{base}/info/refs{mark}service={name}"))
+                .uri(format!("{start}{base}/info/refs{mark}service={name}"))
                 .header(header::ACCEPT, "*/*"),
             false => builder
                 .method(Method::POST)
-                .uri(format!("{base}/{name}"))
+                .uri(format!("{start}{base}/{name}"))
                 .header(
                     header::CONTENT_TYPE,
                     format!("application/x-{name}-request"),
@@ -304,7 +317,8 @@ impl Started {
             self.answer = Answer::Body(response.into_body());
             return Ok(());
         }
-        let plain = kind.starts_with("text/plain");
+        // What a proxy says about who may use it is not passed on.
+        let plain = kind.starts_with("text/plain") && status != 407;
         let failure = refusal(status);
         let words = match plain {
             true => self.collect(context, &mut response.into_body(), WORDS)?,
@@ -473,6 +487,10 @@ fn refusal(status: u16) -> Failure {
         401 | 403 => (
             FailureKind::SignInRefused,
             "the server asks for a sign-in, which gwz does not do over HTTP yet",
+        ),
+        407 => (
+            FailureKind::ProxyRefused,
+            "the proxy asks for a user name and password, or does not accept those of its setting",
         ),
         404 | 410 => (
             FailureKind::ServerRefused,

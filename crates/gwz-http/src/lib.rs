@@ -1,7 +1,7 @@
 //! Git over HTTPS and HTTP, as a [`Connector`] of the shape [`Shape::Requests`].
 //!
 //! [`Http`] connects, checks the server's certificate and speaks Git's smart HTTP.
-//! It does not sign in, follow redirects or use a proxy, and it holds a whole request
+//! It does not sign in to a server or follow redirects, and it holds a whole request
 //! before it sends it, so it refuses one of more than 1 MiB.
 //!
 //! # Encryption
@@ -15,6 +15,17 @@
 //! it is no authority's, or one that is not named issued it; its host name, which is
 //! looked for in `subjectAltName` alone, its dates and its purpose are still checked.
 //! Windows also takes a host that only the common name has; macOS does not.
+//!
+//! # Proxies
+//!
+//! The proxy of a call is the one its [`Choice`] has from Git's configuration, else
+//! the one the environment names, else the machine proxy of Windows; `no_proxy`
+//! counts for all three. `https://` goes through `CONNECT`, `http://` sends the whole
+//! address to the proxy, and the proxy itself may be `http://` or `https://`, checked
+//! like any server. A setting that cannot be used fails the call: nothing goes direct
+//! for it. SOCKS is refused. A proxy is signed in to with Basic, with the user and
+//! password that are written in its setting and no others: **no credential helper is
+//! asked for a proxy**, and `http.proxySSLCAInfo` is not read.
 //!
 //! # Connections
 //!
@@ -33,9 +44,11 @@
 mod dial;
 mod exchange;
 mod link;
+mod proxy;
 mod reach;
 mod surroundings;
 mod tls;
+mod tunnel;
 
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
@@ -48,6 +61,8 @@ use gwz_connect::{
 };
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Pool, Rules, SystemClock};
+
+pub use surroundings::Proxies;
 
 use dial::Dial;
 use exchange::Target;
@@ -70,6 +85,8 @@ pub struct Settings {
     /// used where the system does not check certificates itself, and there as OpenSSL
     /// does: only files with hashed names.
     pub ssl_cert_dir: Option<OsString>,
+    /// The proxies that the environment and the system name.
+    pub proxies: Proxies,
     /// How long to wait for others.
     pub limits: Limits,
 }
@@ -134,14 +151,21 @@ impl Http {
         if port != usual {
             authority = format!("{authority}:{port}");
         }
+        let secure = scheme == "https";
+        let via = proxy::choose(&self.settings.proxies, choice.proxy.as_ref(), secure, host)?;
         Ok(Target {
             key: Key {
                 scheme,
                 user: None,
                 host: host.to_owned(),
                 port,
-                identity: String::new(),
+                // No connection is shared between two ways to a host.
+                identity: via
+                    .as_ref()
+                    .map(|hop| hop.identity.clone())
+                    .unwrap_or_default(),
             },
+            via,
             authority,
             // A fragment is for whoever shows a page, and is not sent.
             base: address

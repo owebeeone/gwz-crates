@@ -27,6 +27,7 @@ fn a_look_up_that_ends_after_its_connector_is_gone_says_nothing() {
         git_ssl_cainfo: None,
         ssl_cert_file: None,
         ssl_cert_dir: None,
+        proxies: Default::default(),
         limits: Limits::default(),
     });
     dial.look_up = |_, port| {
@@ -47,7 +48,7 @@ fn a_look_up_that_ends_after_its_connector_is_gone_says_nothing() {
             thread::sleep(Duration::from_millis(50));
             cancel.cancel();
         });
-        let failure = dial.open(&key, &(), &context).map(drop).unwrap_err();
+        let failure = dial.open(&key, &None, &context).map(drop).unwrap_err();
         assert_eq!(failure.kind(), FailureKind::Cancelled, "{failure}");
     });
     drop(dial);

@@ -14,6 +14,7 @@ rust_library(
         "//gwz-crates/crates/gwz-connect:gwz_connect",
         "//gwz-crates/crates/gwz-git-url:gwz_git_url",
         "//gwz-crates/crates/gwz-pool:gwz_pool",
+        "//gwz-crates/crates/gwz-winauth:gwz_winauth",
         "@gwz_core_crates//:aws-lc-rs",
         "@gwz_core_crates//:bytes",
         "@gwz_core_crates//:cfg-if",
