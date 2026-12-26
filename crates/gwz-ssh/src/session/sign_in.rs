@@ -45,7 +45,7 @@ pub(crate) struct Proof {
 impl Proof {
     /// What a connection is kept under: the same for the same proof only. A password is
     /// hidden in it, so that it says nothing without `salt`.
-    pub(crate) fn name(&self, salt: &[u8]) -> String {
+    pub(crate) fn name<'a>(&self, salt: impl FnOnce() -> &'a [u8; 32]) -> String {
         let key = match &self.chosen {
             Some(file) => file.identity().public(),
             None => "agent",
@@ -54,7 +54,7 @@ impl Proof {
             return key.to_owned();
         };
         let mut hidden = Context::new(&SHA256);
-        hidden.update(salt);
+        hidden.update(salt());
         hidden.update(password.as_bytes());
         let hidden = Base64::encode_string(hidden.finish().as_ref());
         format!("password {hidden}, {key}")

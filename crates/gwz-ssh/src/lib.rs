@@ -43,7 +43,7 @@ mod surroundings;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gwz_connect::{
@@ -124,8 +124,9 @@ impl Default for Limits {
 pub struct Ssh {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
-    /// Hides passwords in the names of connections.
-    salt: [u8; 32],
+    /// Hides passwords in the names of connections. Made for the first password: the
+    /// first random number takes 20 ms, and every command makes a connector.
+    salt: Arc<OnceLock<[u8; 32]>>,
 }
 
 /// Without the salt: with it, a weak password could be guessed from a [`Key`].
@@ -138,16 +139,20 @@ impl fmt::Debug for Ssh {
     }
 }
 
+fn salt() -> [u8; 32] {
+    let mut salt = [0; 32];
+    aws_lc_rs::rand::fill(&mut salt).expect("the system has random numbers");
+    salt
+}
+
 impl Ssh {
     /// A connector that has no connections yet.
     pub fn new(settings: Settings) -> Self {
         let pool = Pool::new(Dial::new(settings.clone()), SystemClock, Rules::default());
-        let mut salt = [0; 32];
-        aws_lc_rs::rand::fill(&mut salt).expect("the system has random numbers");
         Self {
             settings,
             pool: Arc::new(pool),
-            salt,
+            salt: Arc::default(),
         }
     }
 
@@ -177,7 +182,7 @@ impl Ssh {
         let limit = choice.per_host.unwrap_or(NonZeroUsize::MAX);
         loop {
             let proof = self.proof(address, choice)?;
-            key.identity = proof.name(&self.salt);
+            key.identity = proof.name(|| self.salt.get_or_init(salt));
             let borrowed = self.pool.borrow(&key, &proof, limit, context);
             let mut session = borrowed.inspect_err(|failure| {
                 add(report, failure.report());
