@@ -43,3 +43,29 @@ fn basic_is_found_among_what_a_server_offers() {
         assert_eq!(offers_basic(&headers), offered, "{values:?}");
     }
 }
+
+#[test]
+fn a_proxy_is_signed_in_to_with_basic() {
+    for (user, password, expected) in [
+        ("u", "s3cretPW", "Basic dTpzM2NyZXRQVw=="),
+        (
+            "Aladdin",
+            "open sesame",
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+        ),
+        ("u", "", "Basic dTo="),
+        ("ab", "cd", "Basic YWI6Y2Q="),
+    ] {
+        let hop = Hop {
+            host: String::new(),
+            port: 0,
+            secure: false,
+            sign_in: Some((user.to_owned(), password.to_owned())),
+            source: "",
+            identity: String::new(),
+        };
+        let value = at_proxy(&hop).unwrap();
+        assert_eq!(value.to_str().unwrap(), expected);
+        assert!(!format!("{value:?}").contains(&expected[6..]));
+    }
+}

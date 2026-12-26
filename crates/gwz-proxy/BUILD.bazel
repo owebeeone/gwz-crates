@@ -1,0 +1,20 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-proxy: which proxy serves a host, for gwz-http.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+# Its third-party deps come from @gwz_core_crates, as those of gwz-process.
+rust_library(
+    name = "gwz_proxy",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "//gwz-crates/crates/gwz-connect:gwz_connect",
+        "//gwz-crates/crates/gwz-git-url:gwz_git_url",
+        "//gwz-crates/crates/gwz-winauth:gwz_winauth",
+        "@gwz_core_crates//:cfg-if",
+    ],
+    visibility = ["//visibility:public"],
+)

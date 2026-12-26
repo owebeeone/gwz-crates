@@ -1,22 +1,4 @@
-use super::{basic, excluded, machine, read};
-
-#[test]
-fn a_sign_in_is_base64_of_user_and_password() {
-    for (user, password, expected) in [
-        ("u", "s3cretPW", "Basic dTpzM2NyZXRQVw=="),
-        (
-            "Aladdin",
-            "open sesame",
-            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
-        ),
-        ("u", "", "Basic dTo="),
-        ("ab", "cd", "Basic YWI6Y2Q="),
-    ] {
-        let value = basic(user, password);
-        assert_eq!(value.to_str().unwrap(), expected);
-        assert!(!format!("{value:?}").contains(&expected[6..]));
-    }
-}
+use super::{excluded, machine, read};
 
 #[test]
 fn a_setting_is_read_as_curl_reads_it() {
@@ -33,7 +15,7 @@ fn a_setting_is_read_as_curl_reads_it() {
         let hop = read("the test", value).map_err(|failure| failure.to_string());
         let hop = hop.unwrap_or_else(|failure| panic!("{value}: {failure}"));
         assert_eq!(hop.identity, expected, "{value}");
-        assert_eq!(hop.authorization.is_some(), !expected.contains("//@"));
+        assert_eq!(hop.sign_in.is_some(), !expected.contains("//@"));
     }
 }
 

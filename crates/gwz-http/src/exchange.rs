@@ -13,17 +13,17 @@ use gwz_connect::{
 };
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
+use gwz_proxy::{Hop, Proxies};
 use hyper::body::{Body as _, Incoming};
 use hyper::{Method, Request, Response, header};
 use socket2::SockRef;
 
-use crate::auth::{Scope, Token, holds, offers_basic};
+use crate::auth::{self, Scope, Token, holds, offers_basic};
 use crate::body::Body;
 use crate::dial::{Dial, LATE};
 use crate::link::drive;
-use crate::proxy::Hop;
 use crate::upload::Upload;
-use crate::{Http, Limits, Memory, Proxies, proxy, redirect};
+use crate::{Http, Limits, Memory, redirect};
 
 /// The most of a request that is held.
 pub(crate) const HELD: usize = 1 << 20;
@@ -96,7 +96,7 @@ impl Target {
     /// The same, by the way that `proxies` and the proxy of the configuration give it.
     fn routed(mut self, (proxies, configured): &Ways) -> Result<Self, Failure> {
         let (secure, host) = (self.key.scheme == "https", &self.key.host);
-        self.via = proxy::choose(proxies, configured.as_ref(), secure, host)?;
+        self.via = gwz_proxy::choose(proxies, configured.as_ref(), secure, host)?;
         // No connection is shared between two ways to a host.
         let identity = self.via.as_ref().map(|hop| hop.identity.clone());
         self.key.identity = identity.unwrap_or_default();
@@ -462,7 +462,7 @@ impl Started {
         }
         let user = self.user.as_deref().unwrap_or_default();
         let forwarder = self.forwarder();
-        let quoted = plain && forwarder.is_none_or(|hop| hop.authorization.is_none());
+        let quoted = plain && forwarder.is_none_or(|hop| hop.sign_in.is_none());
         let shown = |words: &Vec<u8>| {
             let sent = self.sent.as_ref();
             let repeats = sent.is_some_and(|token| token.shown_in(words));
@@ -649,7 +649,7 @@ impl Started {
         if let Some(value) = token.and_then(Token::header) {
             builder = builder.header(header::AUTHORIZATION, value);
         }
-        if let Some(authorization) = forwarder.and_then(|hop| hop.authorization.clone()) {
+        if let Some(authorization) = forwarder.and_then(auth::at_proxy) {
             builder = builder.header(header::PROXY_AUTHORIZATION, authorization);
         }
         // Git writes the service behind what the address may have of a query.

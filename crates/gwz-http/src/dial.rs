@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use gwz_connect::{CallContext, Failure, FailureKind, Report, Stall, within};
 use gwz_pool::{Key, Opener, Place};
+use gwz_proxy::Hop;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -18,7 +19,6 @@ use tokio::sync::oneshot;
 use tokio_rustls::TlsConnector;
 
 use crate::link::{Conn, Stream, Watched};
-use crate::proxy::Hop;
 use crate::tls::{self, Trust};
 use crate::{Limits, Settings, reach, tunnel};
 

@@ -24,7 +24,8 @@ CRATES: dict[str, tuple[int, set[str], set[str]]] = {
     "gwz-credentials": (1500, {"gwz-connect", "gwz-process"}, {"aws-lc-rs", "base64ct", "cfg-if", "pageant", "russh", "tokio", "url"}),
     "gwz-ssh": (2500, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url", "gwz-pool", "gwz-process"}, {"aws-lc-rs", "base64ct", "cfg-if", "russh", "tokio"}),
     "gwz-pool": (1000, {"gwz-connect"}, set()),
-    "gwz-http": (2500, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url", "gwz-pool", "gwz-process", "gwz-winauth"}, {"aws-lc-rs", "bytes", "cfg-if", "hyper", "hyper-util", "rcgen", "rustls", "rustls-platform-verifier", "socket2", "tokio", "tokio-rustls"}),
+    "gwz-proxy": (300, {"gwz-connect", "gwz-git-url", "gwz-winauth"}, {"cfg-if"}),
+    "gwz-http": (3000, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url", "gwz-pool", "gwz-process", "gwz-proxy", "gwz-winauth"}, {"aws-lc-rs", "bytes", "cfg-if", "hyper", "hyper-util", "rcgen", "rustls", "rustls-platform-verifier", "socket2", "tokio", "tokio-rustls"}),
     "gwz-winauth": (300, set(), {"cfg-if", "windows-sys"}),
 }
 FORBIDDEN = "gwz-core"

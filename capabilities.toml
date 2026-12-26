@@ -95,4 +95,10 @@ users = ["planned: 5.7"]
 name = "read the proxy of this machine from Windows"
 owner = "gwz-winauth"
 entry = "machine_proxy"
+users = ["gwz-proxy"]
+
+[[capability]]
+name = "choose the proxy that serves a host"
+owner = "gwz-proxy"
+entry = "choose"
 users = ["gwz-http"]

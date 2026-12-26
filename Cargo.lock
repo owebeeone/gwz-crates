@@ -777,6 +777,7 @@ dependencies = [
  "gwz-git-url",
  "gwz-pool",
  "gwz-process",
+ "gwz-proxy",
  "gwz-winauth",
  "hyper",
  "hyper-util",
@@ -804,6 +805,16 @@ dependencies = [
  "libc",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gwz-proxy"
+version = "0.2.0"
+dependencies = [
+ "cfg-if",
+ "gwz-connect",
+ "gwz-git-url",
+ "gwz-winauth",
 ]
 
 [[package]]

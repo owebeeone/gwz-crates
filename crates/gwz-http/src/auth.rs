@@ -10,6 +10,7 @@ use std::thread;
 use gwz_connect::{CallContext, Failure, FailureKind, IdentityKind, Stall, within};
 use gwz_credentials::{Answer, Answers, HelperError, Purpose};
 use gwz_process::Program;
+use gwz_proxy::Hop;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use tokio::sync::oneshot;
 
@@ -111,6 +112,14 @@ pub(crate) fn basic(user: &str, password: &str) -> Vec<u8> {
     encode(&pair, &mut header);
     wipe(&mut pair);
     header
+}
+
+/// What signs in at the proxy `hop`, which no `Debug` shows.
+pub(crate) fn at_proxy(hop: &Hop) -> Option<HeaderValue> {
+    let (user, password) = hop.sign_in.as_ref()?;
+    let mut value = HeaderValue::from_bytes(&basic(user, password)).ok()?;
+    value.set_sensitive(true);
+    Some(value)
 }
 
 /// Base64 with padding, appended to `to`.

@@ -69,7 +69,6 @@ mod body;
 mod dial;
 mod exchange;
 mod link;
-mod proxy;
 mod reach;
 mod redirect;
 mod surroundings;
@@ -88,7 +87,7 @@ use gwz_credentials::Answers;
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Pool, Rules, SystemClock};
 
-pub use surroundings::Proxies;
+pub use gwz_proxy::Proxies;
 
 use auth::{Scope, SignIns};
 use dial::Dial;

@@ -1,0 +1,19 @@
+[package]
+name = "gwz-proxy"
+description = "Which proxy serves a host for GWZ, by Git's rules: of the configuration, the environment or Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+cfg-if = "1"
+gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
+gwz-git-url = { version = "0.2.0", path = "../gwz-git-url" }
+gwz-winauth = { version = "0.2.0", path = "../gwz-winauth" }
+
+[lints]
+workspace = true

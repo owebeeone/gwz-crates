@@ -1,9 +1,10 @@
 //! Asking a proxy for a way through to a server.
 
 use gwz_connect::{Failure, FailureKind};
+use gwz_proxy::Hop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::proxy::Hop;
+use crate::auth;
 
 /// The most of a proxy's answer that is read.
 const HEAD: usize = 16 * 1024;
@@ -24,7 +25,7 @@ pub(crate) async fn connect(
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: git/2.0 (gwz {version})\r\n"
     )
     .into_bytes();
-    if let Some(authorization) = &hop.authorization {
+    if let Some(authorization) = auth::at_proxy(hop) {
         request.extend_from_slice(b"Proxy-Authorization: ");
         request.extend_from_slice(authorization.as_bytes());
         request.extend_from_slice(b"\r\n");

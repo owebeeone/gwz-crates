@@ -1,36 +1,44 @@
 //! Which proxy serves a host, by Git's rules, and what it is told.
 
+use std::fmt;
 use std::net::IpAddr;
 
 use gwz_connect::{Failure, FailureKind, Proxy};
 use gwz_git_url::{Kind, Platform, parse};
-use hyper::header::HeaderValue;
 
-use crate::{Proxies, auth};
+use crate::Proxies;
 
 /// What a failure calls a proxy that came with the call's [`Choice`](gwz_connect::Choice).
 const CONFIGURED: &str = "Git's configuration";
 const MACHINE: &str = "the Windows machine proxy (netsh winhttp)";
 
-/// A proxy on the way to a server.
+/// A proxy on the way to a server. `Debug` shows nothing of it.
 #[derive(Clone)]
-pub(crate) struct Hop {
-    pub(crate) host: String,
-    pub(crate) port: u16,
+pub struct Hop {
+    /// Its host, in lower case.
+    pub host: String,
+    /// Its port, also when the setting does not write it.
+    pub port: u16,
     /// Whether it is itself reached over TLS.
-    pub(crate) secure: bool,
-    /// Its sign-in, if the setting holds a user and a password.
-    pub(crate) authorization: Option<HeaderValue>,
+    pub secure: bool,
+    /// The user and the password, if the setting holds both.
+    pub sign_in: Option<(String, String)>,
     /// What names it, for a failure: never its value.
-    pub(crate) source: &'static str,
-    /// The proxy and who signs in there, for the pool's key: no password.
-    pub(crate) identity: String,
+    pub source: &'static str,
+    /// The proxy and who signs in there, to tell two ways apart: no password.
+    pub identity: String,
 }
 
-/// The proxy for `host`: of the configuration, else of the environment, else of the
-/// machine. An empty setting is "no proxy". One that is not understood fails, and
+impl fmt::Debug for Hop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hop(..)")
+    }
+}
+
+/// The proxy for `host`, which is reached over TLS if `secure`: of the configuration,
+/// else of the environment, else of the machine. An empty setting is "no proxy". One that is not understood fails, and
 /// nothing goes direct for it.
-pub(crate) fn choose(
+pub fn choose(
     proxies: &Proxies,
     configured: Option<&Proxy>,
     secure: bool,
@@ -91,25 +99,17 @@ fn read(source: &'static str, value: &str) -> Result<Hop, Failure> {
     // No helper is asked for what is missing.
     let user = address.user().filter(|_| address.has_password());
     let password = address.password().unwrap_or_default();
-    let authorization = user.map(|user| basic(user, password));
+    let sign_in = user.map(|user| (user.to_owned(), password.to_owned()));
     let scheme = if secure { "https" } else { "http" };
     let identity = format!("{scheme}://{}@{host}:{port}", user.unwrap_or_default());
     Ok(Hop {
         host,
         port,
         secure,
-        authorization,
+        sign_in,
         source,
         identity,
     })
-}
-
-/// The value of a header that signs in with Basic, which no `Debug` shows.
-fn basic(user: &str, password: &str) -> HeaderValue {
-    let value = HeaderValue::from_bytes(&auth::basic(user, password));
-    let mut value = value.expect("base64 is a header value");
-    value.set_sensitive(true);
-    value
 }
 
 /// Whether `list`, a `no_proxy`, names `host`, as curl reads it for Git: names and
