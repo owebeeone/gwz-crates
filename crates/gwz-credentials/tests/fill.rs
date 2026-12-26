@@ -1,101 +1,17 @@
 //! `fill` against real `git`, with helpers that count how often they are asked.
 //! Every run has its own home and no system settings.
 
-use std::path::PathBuf;
+mod home;
+
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gwz_connect::{CallContext, Cancel};
 use gwz_credentials::{Answer, HelperError, fill};
 use gwz_process::Program;
+use home::{Home, actor, slashed, within};
 
 const ADDRESS: &str = "https://example.com/a/b.git";
-
-/// A home directory of its own, removed at the end.
-struct Home {
-    path: PathBuf,
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-/// The helper program, beside this test program.
-fn actor() -> PathBuf {
-    let mut path = std::env::current_exe().unwrap();
-    path.pop();
-    path.pop();
-    path.push("examples");
-    path.push(format!("credential-actor{}", std::env::consts::EXE_SUFFIX));
-    path
-}
-
-fn slashed(path: &std::path::Path) -> String {
-    path.to_str().unwrap().replace('\\', "/")
-}
-
-impl Home {
-    fn new(name: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("gwz-credentials-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(path.join("bin")).unwrap();
-        Self { path }
-    }
-
-    fn log_path(&self) -> String {
-        slashed(&self.path.join("log"))
-    }
-
-    /// A `helper =` value that runs the actor as a shell command.
-    fn helper(&self, mode: &str) -> String {
-        format!(
-            "\"!'{}' '{}' '{mode}'\"",
-            slashed(&actor()),
-            self.log_path()
-        )
-    }
-
-    /// Writes `[credential]` with the given helpers, then `more`.
-    fn config(&self, helpers: &[String], more: &str) {
-        let mut text = String::from("[credential]\n");
-        for helper in helpers {
-            text.push_str(&format!("\thelper = {helper}\n"));
-        }
-        text.push_str(more);
-        std::fs::write(self.path.join(".gitconfig"), text).unwrap();
-    }
-
-    fn git(&self) -> Program {
-        let mut path = vec![self.path.join("bin")];
-        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        Program::new("git")
-            .env("HOME", &self.path)
-            .env("USERPROFILE", &self.path)
-            .env("XDG_CONFIG_HOME", &self.path)
-            .env("GIT_CONFIG_GLOBAL", self.path.join(".gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_COUNT", "0")
-            .env("PATH", std::env::join_paths(path).unwrap())
-    }
-
-    fn fill(&self, address: &str, username: Option<&str>) -> Result<Answer, HelperError> {
-        fill(&within(60), self.git(), address, username)
-    }
-
-    /// What the helpers were asked, one line each.
-    fn asked(&self) -> Vec<String> {
-        let text = std::fs::read_to_string(self.path.join("log")).unwrap_or_default();
-        text.lines().map(str::to_owned).collect()
-    }
-}
-
-fn within(seconds: u64) -> CallContext {
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    CallContext::new(Cancel::new(), Some(deadline))
-}
 
 fn answered(result: Result<Answer, HelperError>) -> (String, String) {
     let answer = result.unwrap();

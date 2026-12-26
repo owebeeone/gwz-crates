@@ -32,6 +32,9 @@ pub enum HelperError {
     /// The address or user name may not be given to a helper. Nothing was
     /// started.
     BadAddress(&'static str),
+    /// The server refused what a helper answered. Only [`Answers`](crate::Answers)
+    /// gives this.
+    Refused,
 }
 
 impl fmt::Display for HelperError {
@@ -68,6 +71,10 @@ impl fmt::Display for HelperError {
                     "the address cannot be given to a credential helper: {why}"
                 )
             }
+            Self::Refused => f.write_str(
+                "the server refused the user name and password from the Git credential helper, \
+                 which is not asked again",
+            ),
         }
     }
 }

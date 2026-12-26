@@ -45,6 +45,22 @@ fn main() {
             eprintln!("helper-says-NOT-A-SECRET");
             std::process::exit(value.parse().unwrap());
         }
+        // Answers, or fails, after half a second.
+        "later" => {
+            sleep(Duration::from_millis(500));
+            print!("username=u\npassword={password}\n");
+        }
+        "laterfail" => {
+            sleep(Duration::from_millis(500));
+            std::process::exit(3);
+        }
+        "stall" => sleep(Duration::from_secs(90)),
+        // Stalls the first time it is asked; after that it is `later`.
+        "first" => {
+            let asked = std::fs::read_to_string(log).unwrap().lines().count();
+            sleep(Duration::from_millis(if asked == 1 { 90_000 } else { 500 }));
+            print!("username=u\npassword={password}\n");
+        }
         "hang" => {
             sleep(Duration::from_millis(2500));
             std::fs::write(format!("{log}.alive"), "alive").unwrap();

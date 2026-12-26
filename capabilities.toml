@@ -56,6 +56,12 @@ entry = "fill"
 users = ["gwz-core"]
 
 [[capability]]
+name = "remember a credential helper's answer for one command"
+owner = "gwz-credentials"
+entry = "Answers"
+users = ["planned: 5.5"]
+
+[[capability]]
 name = "choose the SSH identities for a sign-in, and sign with them"
 owner = "gwz-credentials"
 entry = "Identities"

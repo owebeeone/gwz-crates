@@ -23,6 +23,7 @@ impl fmt::Debug for Secret {
 }
 
 /// Bytes that are overwritten when they are dropped. Growing them leaves a copy.
+#[derive(PartialEq)]
 pub(crate) struct Wiped(pub(crate) Vec<u8>);
 
 impl Drop for Wiped {

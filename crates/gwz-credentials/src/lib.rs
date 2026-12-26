@@ -3,13 +3,15 @@
 //! [`fill`] runs `git credential fill`, so which helpers are asked, in what
 //! order and with what, is what plain Git does with the user's system and
 //! global settings. The settings of a repository are never read. Nothing is
-//! stored or erased: there is no `approve` and no `reject`.
+//! stored or erased: there is no `approve` and no `reject`. [`Answers`] keeps
+//! what was answered in memory, for one command.
 //!
 //! With the feature `agent`, `Identities` are the SSH keys to offer in a sign-in,
 //! and sign for it: those of the SSH agent at an `AgentPlace`, or the one of a
 //! `KeyFile`. The settings of `ssh` are never read.
 
 mod address;
+mod answers;
 mod error;
 mod secret;
 mod trace;
@@ -18,6 +20,7 @@ use gwz_connect::{CallContext, FailureKind};
 use gwz_process::{ProcessError, Program};
 
 pub use address::is_certain;
+pub use answers::{Answers, Purpose};
 pub use error::HelperError;
 pub use secret::{Answer, Secret};
 
