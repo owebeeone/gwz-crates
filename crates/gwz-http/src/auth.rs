@@ -40,10 +40,7 @@ pub(crate) struct Token {
 
 impl Token {
     fn new(user: &str, password: &str, kind: IdentityKind, answer: Option<Arc<Answer>>) -> Self {
-        let mut pair = format!("{user}:{password}").into_bytes();
-        let mut header = b"Basic ".to_vec();
-        encode(&pair, &mut header);
-        wipe(&mut pair);
+        let header = basic(user, password);
         let parts = [user, password].map(|part| part.as_bytes().to_vec());
         Self {
             header,
@@ -105,6 +102,15 @@ impl fmt::Debug for Token {
 fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
+}
+
+/// What signs in with Basic: the value of a header.
+pub(crate) fn basic(user: &str, password: &str) -> Vec<u8> {
+    let mut pair = format!("{user}:{password}").into_bytes();
+    let mut header = b"Basic ".to_vec();
+    encode(&pair, &mut header);
+    wipe(&mut pair);
+    header
 }
 
 /// Base64 with padding, appended to `to`.

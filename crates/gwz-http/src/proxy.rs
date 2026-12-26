@@ -6,7 +6,7 @@ use gwz_connect::{Failure, FailureKind, Proxy};
 use gwz_git_url::{Kind, Platform, parse};
 use hyper::header::HeaderValue;
 
-use crate::Proxies;
+use crate::{Proxies, auth};
 
 /// What a failure calls a proxy that came with the call's [`Choice`](gwz_connect::Choice).
 const CONFIGURED: &str = "Git's configuration";
@@ -104,22 +104,10 @@ fn read(source: &'static str, value: &str) -> Result<Hop, Failure> {
     })
 }
 
-/// The value of a header that signs in with Basic.
+/// The value of a header that signs in with Basic, which no `Debug` shows.
 fn basic(user: &str, password: &str) -> HeaderValue {
-    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::from("Basic ");
-    for group in format!("{user}:{password}").as_bytes().chunks(3) {
-        let bits = group.iter().chain([0, 0].iter()).take(3);
-        let bits = bits.fold(0u32, |all, &byte| (all << 8) | u32::from(byte));
-        for place in 0..4 {
-            let digit = DIGITS[(bits >> (18 - 6 * place) & 63) as usize];
-            text.push(match place <= group.len() {
-                true => char::from(digit),
-                false => '=',
-            });
-        }
-    }
-    let mut value = HeaderValue::from_str(&text).expect("base64 is a header value");
+    let value = HeaderValue::from_bytes(&auth::basic(user, password));
+    let mut value = value.expect("base64 is a header value");
     value.set_sensitive(true);
     value
 }
