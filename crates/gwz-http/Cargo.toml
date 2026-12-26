@@ -19,6 +19,7 @@ gwz-credentials = { version = "0.2.0", path = "../gwz-credentials" }
 gwz-git-url = { version = "0.2.0", path = "../gwz-git-url" }
 gwz-pool = { version = "0.2.0", path = "../gwz-pool" }
 gwz-process = { version = "0.2.0", path = "../gwz-process" }
+gwz-winauth = { version = "0.2.0", path = "../gwz-winauth" }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }

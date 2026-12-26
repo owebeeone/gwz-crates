@@ -90,3 +90,9 @@ name = "reach a remote over HTTPS or HTTP"
 owner = "gwz-http"
 entry = "Http"
 users = ["planned: 5.7"]
+
+[[capability]]
+name = "read the proxy of this machine from Windows"
+owner = "gwz-winauth"
+entry = "machine_proxy"
+users = ["gwz-http"]

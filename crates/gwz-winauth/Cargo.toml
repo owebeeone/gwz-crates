@@ -1,0 +1,21 @@
+[package]
+name = "gwz-winauth"
+description = "The calls to Windows that GWZ needs for signing in and for its proxy, and no other code of it that is unsafe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+cfg-if = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+
+# As the workspace, but the Windows module may allow unsafe code, each with its reason.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"

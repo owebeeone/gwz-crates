@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
 use gwz_connect::{
-    CallContext, Choice, Exchange, Failure, FailureKind, Redirects, Report, Service, Stall,
+    CallContext, Choice, Exchange, Failure, FailureKind, Proxy, Redirects, Report, Service, Stall,
 };
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
@@ -21,8 +21,9 @@ use crate::auth::{Scope, Token, holds, offers_basic};
 use crate::body::Body;
 use crate::dial::{Dial, LATE};
 use crate::link::drive;
+use crate::proxy::Hop;
 use crate::upload::Upload;
-use crate::{Http, Limits, Memory, redirect};
+use crate::{Http, Limits, Memory, Proxies, proxy, redirect};
 
 /// The most of a request that is held.
 pub(crate) const HELD: usize = 1 << 20;
@@ -38,6 +39,9 @@ const SPENT: usize = 64 * 1024;
 /// The most of a server's words about a refusal that is read.
 const WORDS: usize = 4096;
 
+/// What decides about a proxy: what the surroundings name, and the configuration.
+type Ways = (Proxies, Option<Proxy>);
+
 /// Where the requests of an exchange go.
 #[derive(Clone)]
 pub(crate) struct Target {
@@ -47,6 +51,8 @@ pub(crate) struct Target {
     /// The repository's path, without a slash at its end.
     pub(crate) base: String,
     pub(crate) limit: NonZeroUsize,
+    /// The proxy on the way, if there is one.
+    pub(crate) via: Option<Hop>,
 }
 
 impl Target {
@@ -83,7 +89,18 @@ impl Target {
                 .trim_end_matches('/')
                 .to_owned(),
             limit,
+            via: None,
         })
+    }
+
+    /// The same, by the way that `proxies` and the proxy of the configuration give it.
+    fn routed(mut self, (proxies, configured): &Ways) -> Result<Self, Failure> {
+        let (secure, host) = (self.key.scheme == "https", &self.key.host);
+        self.via = proxy::choose(proxies, configured.as_ref(), secure, host)?;
+        // No connection is shared between two ways to a host.
+        let identity = self.via.as_ref().map(|hop| hop.identity.clone());
+        self.key.identity = identity.unwrap_or_default();
+        Ok(self)
     }
 
     /// The same scheme, host and port.
@@ -110,6 +127,7 @@ pub(crate) struct Started {
     pub(crate) limits: Limits,
     version: String,
     redirects: Redirects,
+    ways: Ways,
     /// The address's own target, the only origin that a password goes to.
     home: Target,
     target: Target,
@@ -147,7 +165,9 @@ pub(crate) fn open(
     choice: &Choice,
     report: &mut Report,
 ) -> Result<Started, Failure> {
-    let home = Target::new(address, choice.per_host.unwrap_or(NonZeroUsize::MAX))?;
+    let ways = (http.settings.proxies.clone(), choice.proxy.clone());
+    let limit = choice.per_host.unwrap_or(NonZeroUsize::MAX);
+    let home = Target::new(address, limit)?.routed(&ways)?;
     let own = address.password().map(|password| {
         let token = Token::of_address(address.user(), password);
         Arc::new(token)
@@ -158,6 +178,7 @@ pub(crate) fn open(
         limits: http.settings.limits,
         version: http.settings.version.clone(),
         redirects: choice.redirects,
+        ways,
         target: home.clone(),
         home,
         led_away: false,
@@ -174,8 +195,8 @@ pub(crate) fn open(
         over: false,
         report: Report::default(),
     };
-    started.follow_earlier();
-    let done = started.begin(context);
+    let done = started.follow_earlier();
+    let done = done.and_then(|()| started.begin(context));
     *report = started.report.clone();
     done.map(|()| started)
 }
@@ -233,17 +254,19 @@ impl Started {
     }
 
     /// Goes where an earlier list of this address was led.
-    fn follow_earlier(&mut self) {
+    fn follow_earlier(&mut self) -> Result<(), Failure> {
         if self.redirects != Redirects::Follow {
-            return;
+            return Ok(());
         }
         let moved = self.memory.moved.lock();
         let moved = moved.unwrap_or_else(PoisonError::into_inner);
         if let Some((target, led_away)) = moved.get(&self.scope_of(&self.home)) {
             let limit = self.target.limit;
-            (self.target, self.led_away) = (target.clone(), *led_away);
+            // Another repository may name another proxy.
+            (self.target, self.led_away) = (target.clone().routed(&self.ways)?, *led_away);
             self.target.limit = limit;
         }
+        Ok(())
     }
 
     /// What a sign-in at `target` is good for. That of the address itself is also what
@@ -457,6 +480,8 @@ impl Started {
         })?;
         let tail = format!("/info/refs?service={}", self.name());
         let target = redirect::follow(&self.target, &location, &tail, self.target.limit)?;
+        // Another host may have another proxy, or none.
+        let target = target.routed(&self.ways)?;
         self.led_away |= !target.origin_of(&self.home);
         (self.target, self.offered) = (target, None);
         // The next request may go to another host.
@@ -515,7 +540,7 @@ impl Started {
     fn borrow(&mut self, context: &CallContext) -> Result<(), Failure> {
         let (key, limit) = (&self.target.key, self.target.limit);
         loop {
-            let borrowed = self.pool.borrow(key, &(), limit, context);
+            let borrowed = self.pool.borrow(key, &self.target.via, limit, context);
             let mut lease = borrowed.inspect_err(|failure| {
                 if let Some(tried) = failure.report() {
                     self.report.attempts += tried.attempts;
@@ -588,6 +613,13 @@ impl Started {
         token: Option<&Token>,
     ) -> Result<Request<Body>, Failure> {
         let (name, base) = (self.name(), &self.target.base);
+        // A proxy that is not tunnelled through is told the whole address.
+        let via = self.target.via.as_ref();
+        let forwarder = via.filter(|_| self.target.key.scheme == "http");
+        let start = match forwarder {
+            Some(_) => format!("http://{}", self.target.authority),
+            None => String::new(),
+        };
         let mut builder = Request::builder()
             .header(header::HOST, &self.target.authority)
             .header(
@@ -597,16 +629,19 @@ impl Started {
         if let Some(value) = token.and_then(Token::header) {
             builder = builder.header(header::AUTHORIZATION, value);
         }
+        if let Some(authorization) = forwarder.and_then(|hop| hop.authorization.clone()) {
+            builder = builder.header(header::PROXY_AUTHORIZATION, authorization);
+        }
         // Git writes the service behind what the address may have of a query.
         let mark = if base.contains('?') { '&' } else { '?' };
         let builder = match list {
             true => builder
                 .method(Method::GET)
-                .uri(format!("{base}/info/refs{mark}service={name}"))
+                .uri(format!("{start}{base}/info/refs{mark}service={name}"))
                 .header(header::ACCEPT, "*/*"),
             false => builder
                 .method(Method::POST)
-                .uri(format!("{base}/{name}"))
+                .uri(format!("{start}{base}/{name}"))
                 .header(
                     header::CONTENT_TYPE,
                     format!("application/x-{name}-request"),
@@ -643,10 +678,12 @@ impl Started {
         context: &CallContext,
         response: Response<Incoming>,
     ) -> Result<Failure, Failure> {
-        let failure = refusal(response.status().as_u16());
+        let status = response.status().as_u16();
+        let failure = refusal(status);
         Ok(match self.words(context, response)? {
-            Some(words) => failure.with_server_words(&words),
-            None => failure,
+            // What a proxy says about who may use it is not passed on.
+            Some(words) if status != 407 => failure.with_server_words(&words),
+            _ => failure,
         })
     }
 
@@ -842,6 +879,10 @@ fn refusal(status: u16) -> Failure {
         403 => (
             FailureKind::SignInRefused,
             "the server refused access to the repository (403); the account may lack the right",
+        ),
+        407 => (
+            FailureKind::ProxyRefused,
+            "the proxy asks for a user name and password, or does not accept those of its setting",
         ),
         404 | 410 => (
             FailureKind::ServerRefused,

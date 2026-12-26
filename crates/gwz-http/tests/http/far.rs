@@ -1,7 +1,7 @@
 //! HTTP servers in the test's own process, on loopback, with certificates made here.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -284,9 +284,15 @@ pub struct Folder(pub PathBuf);
 impl Folder {
     pub fn new(name: &str) -> Self {
         let name = format!("gwz-http-{name}-{}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        // Tests may use one name at the same time, and each deletes its folder.
+        for number in 0.. {
+            let path = std::env::temp_dir().join(format!("{name}-{number}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) => assert_eq!(error.kind(), ErrorKind::AlreadyExists, "{error}"),
+            }
+        }
+        unreachable!("there is always another number")
     }
 
     pub fn write(&self, name: &str, text: &str) -> PathBuf {
@@ -294,6 +300,14 @@ impl Folder {
         fs::write(&path, text).unwrap();
         path
     }
+}
+
+#[test]
+fn a_folder_belongs_to_one_test_whatever_its_name() {
+    let (one, other) = (Folder::new("same"), Folder::new("same"));
+    let file = one.write("file", "text");
+    drop(other);
+    assert!(file.exists());
 }
 
 impl Drop for Folder {
@@ -350,6 +364,15 @@ pub fn authority(name: &str) -> Held {
 /// A server's certificate from `issuer`.
 pub fn issued(issuer: &Held, name: &str, from: i64, to: i64) -> Held {
     let mut params = params(&[name], from, to);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, &issuer.cert, &issuer.key).unwrap();
+    Held { cert, key }
+}
+
+/// A server's certificate from `issuer` for several names.
+pub fn issued_for(issuer: &Held, names: &[&str]) -> Held {
+    let mut params = params(names, -1, 100);
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let key = KeyPair::generate().unwrap();
     let cert = params.signed_by(&key, &issuer.cert, &issuer.key).unwrap();
@@ -421,6 +444,7 @@ pub fn settings(file: Option<&PathBuf>, limits: Limits) -> Settings {
         git_ssl_cainfo: file.cloned(),
         ssl_cert_file: None,
         ssl_cert_dir: None,
+        proxies: Default::default(),
         limits,
         git: Git::default(),
     }

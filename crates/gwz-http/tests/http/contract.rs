@@ -3,16 +3,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gwz_connect::{
-    CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
+    CallContext, Choice, Connector, Exchange, Failure, FailureKind, Proxy, Report, Service, Shape,
 };
 use gwz_connect_testkit::{Step, contract, far_end};
 use gwz_git_url::Address;
-use gwz_http::{Http, Limits};
+use gwz_http::{Http, Limits, Proxies};
 
 use crate::far::{
     Act, HOST, Mode, Request, Server, address, answer, authority, chunk, head, issued, serve,
     settings, trusted,
 };
+use crate::proxy_far::{Options, proxy};
 
 type Script = dyn Fn(&Address, Service) -> Vec<Step> + Send + Sync;
 
@@ -157,12 +158,8 @@ impl Drop for Counted {
 }
 
 /// A server for each scene, so that each has its own way to fail.
-fn keeps_the_contract(secure: bool) {
-    let trust = trusted(if secure {
-        "contract-tls"
-    } else {
-        "contract-plain"
-    });
+fn keeps_the_contract(secure: bool, proxied: bool) {
+    let trust = trusted(&format!("contract-{secure}-{proxied}"));
     let script: Arc<Script> = Arc::new(far_end(Shape::Requests));
     let other = issued(&authority("another"), HOST, -1, 100).server();
     let good = trust.server.clone();
@@ -174,7 +171,15 @@ fn keeps_the_contract(secure: bool) {
         }
         if scene == "fail-unreachable" {
             // Nothing listens there, and the system gives the port to no other test.
-            return address(&format!("http://{HOST}:1/{scene}"));
+            // A proxy that is asked for a whole address can tell it only as a status,
+            // so there this one is reached without the proxy.
+            let host = if proxied && !secure {
+                "localhost"
+            } else {
+                HOST
+            };
+            let scheme = if secure { "https" } else { "http" };
+            return address(&format!("{scheme}://{host}:1/{scene}"));
         }
         let mut scenes = scenes.lock().unwrap();
         let server = scenes.entry(scene.to_owned()).or_insert_with(|| {
@@ -194,17 +199,36 @@ fn keeps_the_contract(secure: bool) {
         silence: Some(Duration::from_secs(4)),
         ..Limits::default()
     };
-    let connector = Http::new(settings(Some(&trust.file), limits));
+    let far = proxied.then(|| proxy(Options::default()));
+    let mut told = settings(Some(&trust.file), limits);
+    if let Some(far) = &far {
+        told.proxies = Proxies {
+            all: Some(("all_proxy", Proxy(far.url("")))),
+            no_proxy: Some("localhost".to_owned()),
+            ..Proxies::default()
+        };
+    }
+    let connector = Http::new(told);
     let script = Arc::clone(&script);
     contract(&Counting { connector, script }, &address_of, None);
 }
 
 #[test]
 fn it_keeps_the_contract_in_the_clear() {
-    keeps_the_contract(false);
+    keeps_the_contract(false, false);
 }
 
 #[test]
 fn it_keeps_the_contract_over_tls() {
-    keeps_the_contract(true);
+    keeps_the_contract(true, false);
+}
+
+#[test]
+fn it_keeps_the_contract_in_the_clear_through_a_proxy() {
+    keeps_the_contract(false, true);
+}
+
+#[test]
+fn it_keeps_the_contract_through_a_tunnel() {
+    keeps_the_contract(true, true);
 }

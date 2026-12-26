@@ -1,7 +1,7 @@
 //! Git over HTTPS and HTTP, as a [`Connector`] of the shape [`Shape::Requests`].
 //!
 //! [`Http`] connects, checks the server's certificate, signs in with a user name and
-//! password and speaks Git's smart HTTP. It does not use a proxy yet.
+//! password and speaks Git's smart HTTP.
 //!
 //! # Sign-in
 //!
@@ -37,6 +37,17 @@
 //! looked for in `subjectAltName` alone, its dates and its purpose are still checked.
 //! Windows also takes a host that only the common name has; macOS does not.
 //!
+//! # Proxies
+//!
+//! The proxy of a call is the one its [`Choice`] has from Git's configuration, else
+//! the one the environment names, else the machine proxy of Windows; `no_proxy`
+//! counts for all three. `https://` goes through `CONNECT`, `http://` sends the whole
+//! address to the proxy, and the proxy itself may be `http://` or `https://`, checked
+//! like any server. A setting that cannot be used fails the call: nothing goes direct
+//! for it. SOCKS is refused. A proxy is signed in to with Basic, with the user and
+//! password that are written in its setting and no others: **no credential helper is
+//! asked for a proxy**, and `http.proxySSLCAInfo` is not read.
+//!
 //! # Connections
 //!
 //! They come from a [`Pool`]. An exchange whose answer was read to its end gives its
@@ -56,10 +67,12 @@ mod body;
 mod dial;
 mod exchange;
 mod link;
+mod proxy;
 mod reach;
 mod redirect;
 mod surroundings;
 mod tls;
+mod tunnel;
 mod upload;
 
 use std::collections::HashMap;
@@ -72,6 +85,8 @@ use gwz_connect::{CallContext, Choice, Connector, Exchange, Failure, Report, Ser
 use gwz_credentials::Answers;
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Pool, Rules, SystemClock};
+
+pub use surroundings::Proxies;
 
 use auth::{Scope, SignIns};
 use dial::Dial;
@@ -95,6 +110,8 @@ pub struct Settings {
     /// used where the system does not check certificates itself, and there as OpenSSL
     /// does: only files with hashed names.
     pub ssl_cert_dir: Option<OsString>,
+    /// The proxies that the environment and the system name.
+    pub proxies: Proxies,
     /// How long to wait for others.
     pub limits: Limits,
     /// The `git` that asks the credential helpers.

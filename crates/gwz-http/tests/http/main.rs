@@ -5,6 +5,8 @@ mod conduct;
 mod contract;
 mod far;
 mod guard;
+mod proxies;
+mod proxy_far;
 mod redirects;
 mod sharing;
 mod signin;
