@@ -3,7 +3,7 @@
 # skips what is there, and refuses a crate that changed without a new version.
 #
 # It signs in as the trusted publisher of each crate (this repository, publish.yml, environment
-# crates-io), which crates.io accepts only for a name it has: bootstrap-crates.yml registers those.
+# crates-io), which crates.io accepts only for a name it has. A new crate needs both first, by hand.
 # A CARGO_REGISTRY_TOKEN secret in the environment, if there is one, is used in its place.
 name: Publish
 
