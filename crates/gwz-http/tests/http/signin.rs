@@ -1,5 +1,7 @@
 //! Signing in with a user name and password: of the address, or of a credential helper.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -191,6 +193,32 @@ fn a_new_round_does_not_start_the_time_of_a_sign_in_again() {
 }
 
 #[test]
+fn a_redirect_does_not_start_the_time_of_a_sign_in_again() {
+    let server = serve(Mode::Plain, |request| {
+        let mut acts = vec![Act::Pause(Duration::from_millis(500))];
+        let signed = request.header("authorization").is_some();
+        acts.extend(match (signed, request.line.contains(" /to/")) {
+            (false, _) => challenge("Basic", ""),
+            (true, true) => good(request),
+            (true, false) => {
+                let to = "/to/info/refs?service=git-upload-pack";
+                let head = format!("HTTP/1.1 302 x\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n");
+                vec![Act::Send(head.into_bytes())]
+            }
+        });
+        acts
+    });
+    let helper = Helper::gives("led", "me", "pw1");
+    let limits = Limits {
+        sign_in: Duration::from_millis(1300),
+        ..Limits::default()
+    };
+    let connector = helper.connector(None, limits);
+    let failure = list(&connector, &server.address("a")).unwrap_err();
+    assert_eq!(failure.to_string(), "signing in took too long");
+}
+
+#[test]
 fn the_user_and_password_of_the_address_come_first() {
     let server = serve(Mode::Plain, guarded(|_| Some("u@x:p:s#@".into())));
     let helper = Helper::gives("address", "other", "wrong");
@@ -230,6 +258,8 @@ fn a_user_name_in_the_address_goes_to_the_helper_and_wins() {
     let server = serve(Mode::Plain, guarded(|_| Some("named:pw1".into())));
     let helper = Helper::new("named", Some("echo password=pw1"));
     list(&helper.plain(), &with_user(&server, "named", "a")).unwrap();
+    let other = Helper::gives("named-other", "other", "pw1");
+    list(&other.plain(), &with_user(&server, "named", "b")).unwrap();
 }
 
 #[test]
@@ -365,5 +395,84 @@ fn no_text_shows_a_password() {
     let header = basic(&format!("userMARKER:{MARKER}"));
     for secret in ["MARKER", &header[6..]] {
         assert!(!shown.contains(secret), "{shown}");
+    }
+}
+
+#[test]
+fn a_server_whose_realm_is_not_ascii_is_signed_in_to() {
+    let server = serve(Mode::Plain, |request| {
+        match request.header("authorization") == Some(&basic("me:pw1")) {
+            true => good(request),
+            false => challenge("Basic realm=\"Zugriff für Entwickler\"", ""),
+        }
+    });
+    let helper = Helper::gives("realm", "me", "pw1");
+    list(&helper.plain(), &server.address("a")).unwrap();
+    assert_eq!(helper.calls(), 1);
+    let nobody = Helper::new("realm-address", None);
+    list(&nobody.plain(), &with_user(&server, "me:pw1", "b")).unwrap();
+}
+
+#[test]
+fn a_push_that_was_signed_in_to_may_take_longer_than_a_sign_in() {
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
+    let server = serve(Mode::Plain, move |request| {
+        if request.header("authorization").is_none() {
+            return challenge("Basic", "");
+        }
+        count.fetch_add(1, Ordering::SeqCst);
+        // Its hooks run before it says anything.
+        let mut acts = vec![Act::Pause(Duration::from_millis(3500))];
+        acts.extend(good(request));
+        acts
+    });
+    let helper = Helper::gives("hook", "me", "pw1");
+    let limits = Limits {
+        sign_in: Duration::from_secs(3),
+        silence: None,
+        ..Limits::default()
+    };
+    let connector = helper.connector(None, limits);
+    let answer = push(&connector, &server.address("a"), b"refs", 4);
+    assert_eq!(answer.unwrap(), b"got refs");
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_password_is_not_shown_after_another_call_was_refused_with_it() {
+    let transfers = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&transfers);
+    let server = serve(Mode::Plain, move |request| {
+        if request.line.starts_with("GET ") {
+            return guarded(|_| Some(format!("me:{MARKER}")))(request);
+        }
+        let sent = request.header("authorization").unwrap_or_default();
+        let words = format!("you sent {sent}, that is {MARKER}");
+        let mut acts = Vec::new();
+        // One is refused while the other waits, with the same sign-in.
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            acts.push(Act::Pause(Duration::from_millis(600)));
+        }
+        acts.extend(challenge("Basic", &words));
+        acts
+    });
+    let helper = Helper::gives("two", "me", MARKER);
+    let connector = helper.plain();
+    list(&connector, &server.address("a")).unwrap();
+    let transfer = || {
+        let mut fetch = open(&connector, &server.address("a"), Service::UploadPack).unwrap();
+        fetch.write(&context(), b"want").unwrap();
+        let failure = read_all(&mut *fetch).unwrap_err();
+        format!("{failure} {failure:?}")
+    };
+    let shown = thread::scope(|scope| {
+        let both = [scope.spawn(transfer), scope.spawn(transfer)];
+        both.map(|one| one.join().unwrap())
+    });
+    assert_eq!(transfers.load(Ordering::SeqCst), 2);
+    let header = basic(&format!("me:{MARKER}"));
+    for secret in [MARKER, &header[6..]] {
+        assert!(shown.iter().all(|text| !text.contains(secret)), "{shown:?}");
     }
 }

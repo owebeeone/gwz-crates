@@ -9,9 +9,9 @@
 //! password of the address come first; without a password there, the user's credential
 //! helpers are asked, once for an address and for reading or writing. What a server has
 //! taken is sent at once with the later requests for the same repository. A password
-//! goes to the origin of the address, that is its scheme, host and port, and nowhere
-//! else; a redirect to elsewhere is followed and signed in to nowhere. To an `http://`
-//! server it goes as Git sends it, unencrypted.
+//! goes to the scheme, host and port of the address, or where a redirect leads to the
+//! same host over `https`, and nowhere else; a redirect to elsewhere is followed and
+//! signed in to nowhere. To an `http://` server it goes as Git sends it, unencrypted.
 //!
 //! # Redirects
 //!
@@ -23,7 +23,9 @@
 //!
 //! One of up to 1 MiB is held and sent with its length. A longer one is sent in chunks
 //! while the caller writes it, after a request of nothing has shown that the server
-//! takes it: nothing of it is ever sent twice.
+//! takes it: nothing of it is ever sent twice. A server that refuses such a request
+//! early is told as refusing, but on Windows not always if it closes at once with the
+//! rest unread: Windows then throws its answer away, and the connection was lost.
 //!
 //! # Encryption
 //!

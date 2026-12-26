@@ -30,11 +30,15 @@ fn basic_is_found_among_what_a_server_offers() {
         (&["Negotiate, BASIC realm=\"x\""][..], true),
         (&["Negotiate", "NTLM"][..], false),
         (&["Digest realm=\"Basic\""][..], false),
+        (&["Basic realm=\"Zugriff für Entwickler\""][..], true),
+        (&["Digest realm=\"für\", basic"][..], true),
+        (&["Digest realm=\"für\""][..], false),
         (&[][..], false),
     ] {
         let mut headers = HeaderMap::new();
         for value in values {
-            headers.append(WWW_AUTHENTICATE, HeaderValue::from_static(value));
+            let value = HeaderValue::from_bytes(value.as_bytes()).unwrap();
+            headers.append(WWW_AUTHENTICATE, value);
         }
         assert_eq!(offers_basic(&headers), offered, "{values:?}");
     }

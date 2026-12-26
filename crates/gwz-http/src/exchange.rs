@@ -103,10 +103,12 @@ impl Target {
         Ok(self)
     }
 
-    /// The same scheme, host and port.
-    fn origin_of(&self, other: &Self) -> bool {
+    /// Whether a password for this address may go to `other`: to the same scheme, host
+    /// and port, or to the same host over TLS.
+    fn trusts(&self, other: &Self) -> bool {
         let (own, other) = (&self.key, &other.key);
-        (own.scheme, &own.host, own.port) == (other.scheme, &other.host, other.port)
+        let same = (own.scheme, own.port) == (other.scheme, other.port);
+        own.host == other.host && (same || other.scheme == "https")
     }
 }
 
@@ -128,10 +130,10 @@ pub(crate) struct Started {
     version: String,
     redirects: Redirects,
     ways: Ways,
-    /// The address's own target, the only origin that a password goes to.
+    /// The address's own target, which decides where a password may go.
     home: Target,
     target: Target,
-    /// Set once a redirect has led to another origin: then nothing is signed in to.
+    /// Set once a redirect has led where no password may go: then nothing is signed in to.
     led_away: bool,
     /// The user name in the address.
     user: Option<String>,
@@ -139,13 +141,15 @@ pub(crate) struct Started {
     own: Option<Arc<Token>>,
     /// The sign-in chosen after a refusal.
     offered: Option<Arc<Token>>,
+    /// The sign-in that went with the request last sent.
+    pub(crate) sent: Option<Arc<Token>>,
     service: Service,
     /// Gone once the exchange is over, or the answer is.
     pub(crate) lease: Option<Lease<Dial>>,
     pub(crate) request: Vec<u8>,
     /// Set when the request last sent was too long for its connection to serve again.
     pub(crate) long: bool,
-    /// The request that is being sent in chunks.
+    /// The request that is sent in chunks.
     pub(crate) upload: Option<Upload>,
     pub(crate) answer: Answer,
     /// What has arrived of the answer and was not read.
@@ -185,6 +189,7 @@ pub(crate) fn open(
         user: address.user().map(str::to_owned),
         own,
         offered: None,
+        sent: None,
         service,
         lease: None,
         request: Vec::new(),
@@ -227,6 +232,11 @@ pub(crate) fn lost(error: hyper::Error) -> Failure {
 pub(crate) fn over() -> Failure {
     let text = "the exchange with the server is over";
     Failure::new(FailureKind::Protocol, text)
+}
+
+pub(crate) fn cut_off() -> Failure {
+    let text = "the connection to the server was lost";
+    Failure::new(FailureKind::ConnectionLost, text)
 }
 
 impl Started {
@@ -292,7 +302,13 @@ impl Started {
 
     /// Whether a password may go where the requests go now.
     fn may_sign_in(&self) -> bool {
-        !self.led_away && self.target.origin_of(&self.home)
+        !self.led_away && self.home.trusts(&self.target)
+    }
+
+    /// The proxy that is not tunnelled through, and is told the whole address.
+    fn forwarder(&self) -> Option<&Hop> {
+        let via = self.target.via.as_ref();
+        via.filter(|_| self.target.key.scheme == "http")
     }
 
     /// The server refused `sent`.
@@ -356,8 +372,10 @@ impl Started {
             )
         };
         loop {
-            let call = &bounded(*since);
+            // What the server does with a request that it takes is no part of a sign-in.
+            let call = &bounded(since.filter(|_| harmless));
             let token = self.token();
+            self.sent.clone_from(&token);
             let response = self.once(call, body, token.as_deref(), harmless);
             let response = response.map_err(|failure| late(context, call, failure))?;
             let status = response.status().as_u16();
@@ -365,7 +383,7 @@ impl Started {
                 401 => {
                     since.get_or_insert_with(Instant::now);
                     let call = &bounded(*since);
-                    self.sign_in(context, call, response, token)
+                    self.sign_in(context, call, response)
                         .map_err(|failure| late(context, call, failure))?;
                 }
                 301 | 302 | 303 | 307 | 308
@@ -394,7 +412,6 @@ impl Started {
         caller: &CallContext,
         bounded: &CallContext,
         response: Response<Incoming>,
-        sent: Option<Arc<Token>>,
     ) -> Result<(), Failure> {
         let basic = offers_basic(response.headers());
         let words = self.words(bounded, response)?;
@@ -404,20 +421,21 @@ impl Started {
         };
         let refused = |text| told(Failure::new(FailureKind::SignInRefused, text));
         if !self.may_sign_in() {
-            let text = "the server redirects to another host, where gwz signs in to nobody; set \
-                        the remote to the new address with `git remote set-url`";
+            let text = "the server redirects to another address, where gwz signs in to nobody; \
+                        set the remote to that address with `git remote set-url`";
             return Err(refused(text));
         }
         let scope = self.scope();
-        if let Some(sent) = sent {
+        if let Some(sent) = self.sent.clone() {
             return Err(told(self.memory.signins.refused(&scope, &sent)));
         }
         if !basic {
             let text = "the server asks for a way to sign in that gwz does not have here";
             return Err(refused(text));
         }
-        let (home, own) = (&self.home, self.own.as_ref());
-        let address = format!("{}://{}{}", home.key.scheme, home.authority, home.base);
+        // As Git, for where the password goes and not for where a redirect came from.
+        let (to, own) = (&self.target, self.own.as_ref());
+        let address = format!("{}://{}{}", to.key.scheme, to.authority, to.base);
         let signins = &self.memory.signins;
         let token = signins.offer(caller, bounded, &scope, &address, own);
         let token = token.map_err(told)?;
@@ -426,8 +444,9 @@ impl Started {
     }
 
     /// What a server said about a request it did not take, if that may be shown: short
-    /// plain text that repeats nothing of the sign-in. The answer is read out, so that
-    /// its connection can serve the next request, or else the connection is closed.
+    /// plain text that repeats nothing of the sign-in. Nothing is shown that a proxy with
+    /// a sign-in of its own passes on, for it may have written it. The answer is read out,
+    /// so that its connection can serve the next request, or else the connection is closed.
     pub(crate) fn words(
         &mut self,
         context: &CallContext,
@@ -441,10 +460,13 @@ impl Started {
             Some(_) => self.give_back(),
             None => self.lease = None,
         }
-        let (token, user) = (self.token(), self.user.as_deref().unwrap_or_default());
+        let user = self.user.as_deref().unwrap_or_default();
+        let forwarder = self.forwarder();
+        let quoted = plain && forwarder.is_none_or(|hop| hop.authorization.is_none());
         let shown = |words: &Vec<u8>| {
-            let repeats = token.as_ref().is_some_and(|token| token.shown_in(words));
-            plain && !repeats && !holds(words, user.as_bytes())
+            let sent = self.sent.as_ref();
+            let repeats = sent.is_some_and(|token| token.shown_in(words));
+            quoted && !repeats && !holds(words, user.as_bytes())
         };
         Ok(words.filter(shown))
     }
@@ -482,7 +504,7 @@ impl Started {
         let target = redirect::follow(&self.target, &location, &tail, self.target.limit)?;
         // Another host may have another proxy, or none.
         let target = target.routed(&self.ways)?;
-        self.led_away |= !target.origin_of(&self.home);
+        self.led_away |= !self.home.trusts(&target);
         (self.target, self.offered) = (target, None);
         // The next request may go to another host.
         self.lease = None;
@@ -613,9 +635,7 @@ impl Started {
         token: Option<&Token>,
     ) -> Result<Request<Body>, Failure> {
         let (name, base) = (self.name(), &self.target.base);
-        // A proxy that is not tunnelled through is told the whole address.
-        let via = self.target.via.as_ref();
-        let forwarder = via.filter(|_| self.target.key.scheme == "http");
+        let forwarder = self.forwarder();
         let start = match forwarder {
             Some(_) => format!("http://{}", self.target.authority),
             None => String::new(),
@@ -803,14 +823,18 @@ impl Started {
 
     /// For a push it waits for the end of the answer, because hooks may still run.
     fn end(&mut self, context: &CallContext) -> Result<(), Failure> {
-        // Git may not read the answer to what it wrote, as for a push that the server
-        // makes no report of.
+        // The caller need not have read the answer to what it wrote.
         if self.upload.is_some() || !self.request.is_empty() {
             self.sent(context)?;
         }
         let pushes = self.service == Service::ReceivePack;
         if pushes {
             self.judge(context)?;
+            // Without all of the request the server cannot have carried it out.
+            let upload = self.upload.as_ref();
+            if upload.is_some_and(|upload| !upload.feed.taken()) {
+                return Err(cut_off());
+            }
         }
         let mut body = match std::mem::replace(&mut self.answer, Answer::Done) {
             // Nothing was sent on it.

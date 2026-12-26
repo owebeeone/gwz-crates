@@ -19,7 +19,7 @@ use crate::dial::LATE;
 /// What one accepted answer is good for, and no other.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Scope {
-    /// The origin, which is that of the address and no other.
+    /// The origin, where the requests go.
     pub(crate) scheme: &'static str,
     pub(crate) host: String,
     pub(crate) port: u16,
@@ -131,11 +131,11 @@ fn encode(bytes: &[u8], to: &mut Vec<u8>) {
 /// Whether one of the server's `WWW-Authenticate` headers offers Basic.
 pub(crate) fn offers_basic(headers: &HeaderMap) -> bool {
     let offered = headers.get_all(header::WWW_AUTHENTICATE).iter();
+    // A realm is text for people, and need not be ASCII.
     let mut words = offered
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|part| part.split_whitespace().next());
-    words.any(|word| word.eq_ignore_ascii_case("basic"))
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .filter_map(|part| part.trim_ascii().split(u8::is_ascii_whitespace).next());
+    words.any(|word| word.eq_ignore_ascii_case(b"basic"))
 }
 
 /// What the server said to an answer: taken, or refused for good.

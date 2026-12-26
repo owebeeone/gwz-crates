@@ -12,3 +12,4 @@ mod sharing;
 mod signin;
 mod stops;
 mod streaming;
+mod ways;

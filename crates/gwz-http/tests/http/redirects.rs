@@ -3,7 +3,8 @@
 use gwz_connect::{FailureKind, Service};
 
 use crate::far::{
-    Act, HOST, Mode, Request, Server, context, good, list, open, read_all, serve, trusted,
+    Act, Folder, HOST, Mode, Request, Server, authority, context, good, issued_for, list, open,
+    read_all, serve, trusted,
 };
 use crate::guard::{Helper, challenge, guarded, push, refusing, with_user};
 
@@ -78,7 +79,7 @@ fn another_host_is_listed_and_signed_in_to_nobody() {
     for address in [first.address("from"), with_user(&first, "me:pw1", "from")] {
         let failure = list(&connector, &address).unwrap_err();
         assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
-        assert!(failure.to_string().contains("another host"), "{failure}");
+        assert!(failure.to_string().contains("another address"), "{failure}");
     }
     assert_eq!(helper.calls(), 0);
     no_authorization(&closed);
@@ -218,4 +219,83 @@ fn https_is_not_left_for_http() {
         "{failure}"
     );
     assert!(lines(&plain).is_empty());
+}
+
+/// Leads `/from` of a plain server to `/to` of `second`, over `scheme` on the same host.
+fn led(scheme: &str, second: &Server) -> Server {
+    let to = format!("{scheme}://{HOST}:{}/to", second.port);
+    serve(Mode::Plain, moves(to))
+}
+
+#[test]
+fn the_same_host_over_https_is_signed_in_to_as_what_it_is_now() {
+    let trust = trusted("upgrade");
+    let guard = guarded(|_| Some("me:pw1".into()));
+    let second = serve(Mode::Tls(trust.server.clone()), guard);
+    let first = led("https", &second);
+    let does = "cat > \"$HOME/asked\"; echo username=me; echo password=pw1";
+    let helper = Helper::new("upgrade", Some(does));
+    let connector = helper.connector(Some(&trust.file), gwz_http::Limits::default());
+    list(&connector, &first.address("from")).unwrap();
+    // The helper is asked for the address that the password goes to.
+    let asked = std::fs::read_to_string(helper.file("asked")).unwrap();
+    let host = format!("host={HOST}:{}", second.port);
+    for line in ["protocol=https", &host] {
+        assert!(asked.lines().any(|one| one == line), "{asked}");
+    }
+    let nobody = Helper::new("upgrade-address", None);
+    let connector = nobody.connector(Some(&trust.file), gwz_http::Limits::default());
+    list(&connector, &with_user(&first, "me:pw1", "from")).unwrap();
+    no_authorization(&first);
+}
+
+#[test]
+fn another_host_over_https_is_signed_in_to_by_nobody() {
+    let authority = authority("other-host");
+    let folder = Folder::new("other-host");
+    let file = folder.write("ca.pem", &authority.cert.pem());
+    let held = issued_for(&authority, &["localhost"]);
+    let guard = guarded(|_| Some("me:pw1".into()));
+    let second = serve(Mode::Tls(held.server()), guard);
+    let to = format!("https://localhost:{}/to", second.port);
+    let first = serve(Mode::Plain, moves(to));
+    let helper = Helper::gives("other-host-helper", "me", "pw1");
+    let connector = helper.connector(Some(&file), gwz_http::Limits::default());
+    for address in [first.address("from"), with_user(&first, "me:pw1", "from")] {
+        let failure = list(&connector, &address).unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+    }
+    assert_eq!(helper.calls(), 0);
+    assert_eq!(lines(&second).len(), 2);
+    no_authorization(&second);
+}
+
+#[test]
+fn the_same_host_on_another_plain_port_is_signed_in_to_by_nobody() {
+    let second = serve(Mode::Plain, guarded(|_| Some("me:pw1".into())));
+    let first = led("http", &second);
+    let helper = Helper::gives("port", "me", "pw1");
+    let connector = helper.plain();
+    for address in [first.address("from"), with_user(&first, "me:pw1", "from")] {
+        let failure = list(&connector, &address).unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+        let text = "the server redirects to another address, where gwz signs in to nobody";
+        assert!(failure.to_string().starts_with(text), "{failure}");
+    }
+    assert_eq!(helper.calls(), 0);
+    no_authorization(&second);
+}
+
+#[test]
+fn a_remembered_redirect_is_not_for_a_call_that_may_not_follow_one() {
+    let server = serve(Mode::Plain, moves("/to".into()));
+    let helper = Helper::new("remembered", None);
+    let connector = helper.plain();
+    list(&connector, &server.address("from")).unwrap();
+    let address = server.address("from");
+    let mut fetch = refusing(&connector, &address, Service::UploadPack).unwrap();
+    fetch.write(&context(), b"want").unwrap();
+    read_all(&mut *fetch).unwrap();
+    let last = server.seen.requests().pop().unwrap();
+    assert_eq!(last.line, "POST /from/git-upload-pack HTTP/1.1");
 }

@@ -3,6 +3,7 @@
 //! and signs in if it asks.
 
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::task::Poll;
 
 use bytes::{Bytes, BytesMut};
@@ -10,10 +11,9 @@ use gwz_connect::{CallContext, Failure, FailureKind};
 use hyper::Response;
 use hyper::body::Incoming;
 
-use crate::auth::Token;
 use crate::body::{Body, Feed, Taking};
 use crate::dial::LATE;
-use crate::exchange::{Answer, HELD, Started, lost, over};
+use crate::exchange::{Answer, HELD, Started, cut_off, lost, over};
 use crate::link::drive;
 
 /// What a request of nothing is, as Git's.
@@ -24,13 +24,12 @@ const PART: usize = 64 * 1024;
 type Head = Pin<Box<dyn Future<Output = Result<Response<Incoming>, hyper::Error>> + Send>>;
 
 pub(crate) struct Upload {
-    feed: Feed,
+    pub(crate) feed: Feed,
     head: Head,
     /// A head that came before the whole request was sent.
     early: Option<Response<Incoming>>,
     /// Written and not yet handed on.
     pending: BytesMut,
-    sent: Option<std::sync::Arc<Token>>,
 }
 
 impl Started {
@@ -71,9 +70,9 @@ impl Started {
         self.words(context, response)?;
         self.ready(context)?;
         let feed = Feed::default();
-        let token = self.token();
+        self.sent = self.token();
         let body = Body::Fed(Taking(feed.clone()));
-        let request = self.request(false, body, token.as_deref())?;
+        let request = self.request(false, body, self.sent.as_deref())?;
         let conn = self.lease.as_deref_mut().ok_or_else(over)?;
         let head = conn.sender.try_send_request(request);
         let head = Box::pin(async move { head.await.map_err(|error| error.into_error()) });
@@ -83,14 +82,14 @@ impl Started {
             head,
             early: None,
             pending: BytesMut::new(),
-            sent: token,
         });
         let held = std::mem::take(&mut self.request);
         self.hand(context, held.into())
     }
 
     /// Gives the connection the next part and runs it until it has taken it. A server
-    /// that refuses before it has the whole request is told as such.
+    /// that refuses before it has the whole request is told as such. One that has begun
+    /// a good answer and closes gets no more, and what it says is there to be read.
     fn hand(&mut self, context: &CallContext, part: Bytes) -> Result<(), Failure> {
         let upload = self.upload.as_mut().ok_or_else(over)?;
         upload.feed.put(part);
@@ -98,13 +97,15 @@ impl Started {
         conn.stall.turn(self.limits.silence, LATE);
         loop {
             let (head, early, feed) = (&mut upload.head, &upload.early, &upload.feed);
+            let deaf = &conn.deaf;
             let step = std::future::poll_fn(|task| {
                 if early.is_none()
                     && let Poll::Ready(head) = head.as_mut().poll(task)
                 {
                     return Poll::Ready(Some(head));
                 }
-                if feed.taken() || feed.gone() {
+                let closed = early.is_some() && deaf.load(Ordering::Relaxed);
+                if feed.taken() || feed.gone() || closed {
                     return Poll::Ready(None);
                 }
                 Poll::Pending
@@ -113,11 +114,8 @@ impl Started {
                 Some(Ok(response)) if response.status() == 200 => upload.early = Some(response),
                 Some(Ok(response)) => return Err(self.turned_away(context, response)?),
                 Some(Err(error)) => return Err(lost(error)),
-                None if upload.feed.taken() => return Ok(()),
-                None => {
-                    let text = "the connection to the server was lost";
-                    return Err(Failure::new(FailureKind::ConnectionLost, text));
-                }
+                None if upload.feed.taken() || upload.early.is_some() => return Ok(()),
+                None => return Err(cut_off()),
             }
         }
     }
@@ -128,9 +126,8 @@ impl Started {
         context: &CallContext,
         response: Response<Incoming>,
     ) -> Result<Failure, Failure> {
-        let sent = self.upload.as_ref().and_then(|upload| upload.sent.clone());
-        match sent {
-            Some(sent) if response.status() == 401 => Ok(self.refused(&sent)),
+        match &self.sent {
+            Some(sent) if response.status() == 401 => Ok(self.refused(sent)),
             _ => self.refuse(context, response),
         }
     }
@@ -156,7 +153,6 @@ impl Started {
         if response.status() != 200 {
             return Err(self.turned_away(context, response)?);
         }
-        self.upload = None;
         self.answer = Answer::Unjudged(response);
         Ok(())
     }

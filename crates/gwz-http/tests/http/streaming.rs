@@ -1,7 +1,7 @@
 //! Requests of more than 1 MiB, which are sent while the caller writes them.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -47,6 +47,16 @@ fn up_to_a_mebibyte_has_its_length_and_more_goes_in_chunks() {
         assert_eq!(last.header("transfer-encoding"), kind);
         assert_eq!(last.header("content-length").is_none(), chunked);
     }
+}
+
+#[test]
+fn a_connection_does_not_serve_again_after_a_long_request() {
+    let server = serve(Mode::Plain, good);
+    let connector = Http::new(settings(None, Limits::default()));
+    push(&connector, &server.address("a"), &body(2 * MIB), MIB).unwrap();
+    assert_eq!(server.seen.connections(), 1);
+    push(&connector, &server.address("a"), b"refs", 4).unwrap();
+    assert_eq!(server.seen.connections(), 2);
 }
 
 #[test]
@@ -129,7 +139,15 @@ fn a_refusal_before_the_end_of_a_request_is_told_as_itself() {
                           Connection: close\r\n\r\ntoo big";
             let _ = stream.write_all(answer.as_bytes());
             let _ = stream.flush();
-            // It closes at once, with what it has not read.
+            // It closes at once, with what it has not read. Windows then throws away an
+            // answer that has arrived, so there the server reads on, as most do.
+            let mut left = if cfg!(windows) { MIB } else { 0 };
+            while left > 0 {
+                let Ok(count @ 1..) = stream.read(&mut some) else {
+                    return;
+                };
+                left = left.saturating_sub(count);
+            }
         });
         let tls = secure.then(|| trust.server.clone());
         let scheme = if secure { "https" } else { "http" };
@@ -146,6 +164,67 @@ fn a_refusal_before_the_end_of_a_request_is_told_as_itself() {
             ),
             "secure={secure} after={after}"
         );
+    }
+}
+
+/// What a server says about a push that it gave up, as Git's report.
+const REPORT: &[&str] = &[
+    "unpack index-pack abnormal exit\n",
+    "ng refs/heads/main no\n",
+];
+
+/// Answers with `end` in its head and all of [`REPORT`] in chunks after a part of the
+/// push, ends its side, and reads for a while what still comes, as servers do.
+fn gives_up(end: &'static str) -> impl Fn(TcpStream) + Send + Sync {
+    move |mut socket| {
+        if head(&mut socket).is_none() {
+            return;
+        }
+        socket.read_exact(&mut [0; 4]).unwrap();
+        let kind = "Content-Type: application/x-git-receive-pack-result\r\n";
+        let probed = format!("HTTP/1.1 200 OK\r\n{kind}Content-Length: 0\r\n\r\n");
+        socket.write_all(probed.as_bytes()).unwrap();
+        if head(&mut socket).is_none() {
+            return;
+        }
+        socket.read_exact(&mut vec![0; 2 * MIB]).unwrap();
+        let start = format!("HTTP/1.1 200 OK\r\n{kind}{end}Transfer-Encoding: chunked\r\n\r\n");
+        let chunks = REPORT
+            .iter()
+            .map(|part| format!("{:x}\r\n{part}\r\n", part.len()));
+        let answer = start + &chunks.collect::<String>() + "0\r\n\r\n";
+        socket.write_all(answer.as_bytes()).unwrap();
+        let _ = socket.shutdown(Shutdown::Write);
+        let mut left = MIB;
+        while left > 0 {
+            let Ok(count @ 1..) = socket.read(&mut [0; 16 * 1024]) else {
+                return;
+            };
+            left = left.saturating_sub(count);
+        }
+    }
+}
+
+#[test]
+fn a_report_before_the_end_of_a_push_is_there_to_be_read() {
+    for end in ["Connection: close\r\n", ""] {
+        let (port, _) = raw(gives_up(end));
+        let to = address(&format!("http://{HOST}:{port}/a"));
+        let connector = Http::new(settings(None, Limits::default()));
+        let sent = body(32 * MIB);
+        for read in [true, false] {
+            let mut exchange = open(&connector, &to, Service::ReceivePack).unwrap();
+            for part in sent.chunks(1 << 16) {
+                exchange.write(&context(), part).unwrap();
+            }
+            if read {
+                let report = read_all(&mut *exchange).unwrap();
+                assert_eq!(report, REPORT.concat().as_bytes(), "{end:?}");
+            }
+            // Whatever it said, it did not have the push.
+            let failure = exchange.finish(&context()).unwrap_err();
+            assert_eq!(failure.kind(), FailureKind::ConnectionLost, "{failure}");
+        }
     }
 }
 

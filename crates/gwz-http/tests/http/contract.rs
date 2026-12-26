@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use crate::far::{
     Act, HOST, Mode, Request, Server, address, answer, authority, chunk, head, issued, serve,
     settings, trusted,
 };
+use crate::guard::{Helper, basic, challenge};
 use crate::proxy_far::{Options, proxy};
 
 type Script = dyn Fn(&Address, Service) -> Vec<Step> + Send + Sync;
@@ -157,9 +159,22 @@ impl Drop for Counted {
     }
 }
 
+/// Where the connector finds what a server that asks for a sign-in wants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SignIn {
+    Nobody,
+    Address,
+    Helper,
+}
+
 /// A server for each scene, so that each has its own way to fail.
-fn keeps_the_contract(secure: bool, proxied: bool) {
-    let trust = trusted(&format!("contract-{secure}-{proxied}"));
+fn keeps_the_contract(secure: bool, proxied: bool, sign_in: SignIn) {
+    let trust = trusted(&format!("contract-{secure}-{proxied}-{sign_in:?}"));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let userinfo = match sign_in {
+        SignIn::Address => "me:pw1@",
+        _ => "",
+    };
     let script: Arc<Script> = Arc::new(far_end(Shape::Requests));
     let other = issued(&authority("another"), HOST, -1, 100).server();
     let good = trust.server.clone();
@@ -179,7 +194,7 @@ fn keeps_the_contract(secure: bool, proxied: bool) {
                 HOST
             };
             let scheme = if secure { "https" } else { "http" };
-            return address(&format!("{scheme}://{host}:1/{scene}"));
+            return address(&format!("{scheme}://{userinfo}{host}:1/{scene}"));
         }
         let mut scenes = scenes.lock().unwrap();
         let server = scenes.entry(scene.to_owned()).or_insert_with(|| {
@@ -191,9 +206,23 @@ fn keeps_the_contract(secure: bool, proxied: bool) {
                 _ => Mode::Plain,
             };
             let script = Arc::clone(&script);
-            serve(mode, move |request| play(&*script, request))
+            let asked = Arc::clone(&asked);
+            serve(mode, move |request| {
+                let wanted = basic("me:pw1");
+                if sign_in != SignIn::Nobody && request.header("authorization") != Some(&wanted) {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    return challenge("Basic", "");
+                }
+                play(&*script, request)
+            })
         });
-        server.address(scene)
+        // As the server serves: these two scenes are encrypted also in the clear.
+        let encrypted = secure || scene == "hang-open" || scene == "fail-server-identity";
+        let scheme = if encrypted { "https" } else { "http" };
+        address(&format!(
+            "{scheme}://{userinfo}{HOST}:{}/{scene}",
+            server.port
+        ))
     };
     let limits = Limits {
         silence: Some(Duration::from_secs(4)),
@@ -208,27 +237,54 @@ fn keeps_the_contract(secure: bool, proxied: bool) {
             ..Proxies::default()
         };
     }
+    let helper = Helper::gives(&format!("contract-{secure}-{sign_in:?}"), "me", "pw1");
+    if sign_in != SignIn::Nobody {
+        told.git = helper.git.clone();
+    }
     let connector = Http::new(told);
     let script = Arc::clone(&script);
     contract(&Counting { connector, script }, &address_of, None);
+    let refused = asked.load(Ordering::SeqCst);
+    assert_eq!(refused > 0, sign_in != SignIn::Nobody);
+    assert_eq!(helper.calls() > 0, sign_in == SignIn::Helper);
 }
 
 #[test]
 fn it_keeps_the_contract_in_the_clear() {
-    keeps_the_contract(false, false);
+    keeps_the_contract(false, false, SignIn::Nobody);
 }
 
 #[test]
 fn it_keeps_the_contract_over_tls() {
-    keeps_the_contract(true, false);
+    keeps_the_contract(true, false, SignIn::Nobody);
 }
 
 #[test]
 fn it_keeps_the_contract_in_the_clear_through_a_proxy() {
-    keeps_the_contract(false, true);
+    keeps_the_contract(false, true, SignIn::Nobody);
 }
 
 #[test]
 fn it_keeps_the_contract_through_a_tunnel() {
-    keeps_the_contract(true, true);
+    keeps_the_contract(true, true, SignIn::Nobody);
+}
+
+#[test]
+fn it_keeps_the_contract_signed_in_by_the_address_in_the_clear() {
+    keeps_the_contract(false, false, SignIn::Address);
+}
+
+#[test]
+fn it_keeps_the_contract_signed_in_by_the_address_over_tls() {
+    keeps_the_contract(true, false, SignIn::Address);
+}
+
+#[test]
+fn it_keeps_the_contract_signed_in_by_a_helper_in_the_clear() {
+    keeps_the_contract(false, false, SignIn::Helper);
+}
+
+#[test]
+fn it_keeps_the_contract_signed_in_by_a_helper_over_tls() {
+    keeps_the_contract(true, false, SignIn::Helper);
 }
