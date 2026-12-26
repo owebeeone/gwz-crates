@@ -1,8 +1,29 @@
 //! Git over HTTPS and HTTP, as a [`Connector`] of the shape [`Shape::Requests`].
 //!
-//! [`Http`] connects, checks the server's certificate and speaks Git's smart HTTP.
-//! It does not sign in, follow redirects or use a proxy, and it holds a whole request
-//! before it sends it, so it refuses one of more than 1 MiB.
+//! [`Http`] connects, checks the server's certificate, signs in with a user name and
+//! password and speaks Git's smart HTTP. It does not use a proxy yet.
+//!
+//! # Sign-in
+//!
+//! Nothing is offered before the server asks, and only Basic is known. The user and
+//! password of the address come first; without a password there, the user's credential
+//! helpers are asked, once for an address and for reading or writing. What a server has
+//! taken is sent at once with the later requests for the same repository. A password
+//! goes to the origin of the address, that is its scheme, host and port, and nowhere
+//! else; a redirect to elsewhere is followed and signed in to nowhere. To an `http://`
+//! server it goes as Git sends it, unencrypted.
+//!
+//! # Redirects
+//!
+//! Only those of a list are followed, at most five, never from `https` to `http`, and
+//! only if the caller's [`Choice`] allows it. The transfers that follow go where the
+//! list was led.
+//!
+//! # Requests
+//!
+//! One of up to 1 MiB is held and sent with its length. A longer one is sent in chunks
+//! while the caller writes it, after a request of nothing has shown that the server
+//! takes it: nothing of it is ever sent twice.
 //!
 //! # Encryption
 //!
@@ -30,25 +51,29 @@
 //! system's check of a certificate may block and cannot be stopped. A caller whose
 //! context ends does not wait for it.
 
+mod auth;
+mod body;
 mod dial;
 mod exchange;
 mod link;
 mod reach;
+mod redirect;
 mod surroundings;
 mod tls;
+mod upload;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gwz_connect::{
-    CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
-};
+use gwz_connect::{CallContext, Choice, Connector, Exchange, Failure, Report, Service, Shape};
+use gwz_credentials::Answers;
 use gwz_git_url::{Address, Kind};
-use gwz_pool::{Key, Pool, Rules, SystemClock};
+use gwz_pool::{Pool, Rules, SystemClock};
 
+use auth::{Scope, SignIns};
 use dial::Dial;
 use exchange::Target;
 
@@ -72,6 +97,27 @@ pub struct Settings {
     pub ssl_cert_dir: Option<OsString>,
     /// How long to wait for others.
     pub limits: Limits,
+    /// The `git` that asks the credential helpers.
+    pub git: Git,
+}
+
+/// The `git` program, which [`Http`] runs only to ask the user's credential helpers.
+/// `Debug` shows the names of the variables and not their values.
+#[derive(Clone)]
+pub struct Git {
+    /// Its name, looked for in `PATH`, or its path.
+    pub program: OsString,
+    /// Variables for it, on top of the program's own.
+    pub environment: Vec<(OsString, OsString)>,
+}
+
+impl Default for Git {
+    fn default() -> Self {
+        Self {
+            program: "git".into(),
+            environment: Vec::new(),
+        }
+    }
 }
 
 /// How long to wait for a server and the caller. A context that ends before ends the
@@ -88,6 +134,10 @@ pub struct Limits {
     /// How long the server may take to end a push, whose hooks may still run: 10
     /// minutes.
     pub work: Duration,
+    /// How long a sign-in may take, from the server's first refusal until a request is
+    /// taken, a credential helper and its window included: 5 minutes. A further round
+    /// does not start it again.
+    pub sign_in: Duration,
 }
 
 impl Default for Limits {
@@ -96,63 +146,51 @@ impl Default for Limits {
             silence: Some(Duration::from_secs(9)),
             connect: Duration::from_secs(60),
             work: Duration::from_secs(600),
+            sign_in: Duration::from_secs(300),
         }
     }
 }
 
 /// Reaches remotes over HTTPS and HTTP.
 ///
-/// A clone shares the connections. The last one to go closes them.
-#[derive(Clone, Debug)]
+/// A clone shares the connections, what the server took of a sign-in and where its
+/// redirects led. The last one to go closes the connections and wipes the sign-ins.
+#[derive(Clone)]
 pub struct Http {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
+    memory: Arc<Memory>,
+}
+
+/// What one command learns as it goes.
+struct Memory {
+    signins: SignIns,
+    moved: Mutex<HashMap<Scope, (Target, bool)>>,
+}
+
+impl std::fmt::Debug for Http {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let settings = &self.settings;
+        f.debug_struct("Http")
+            .field("settings", settings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Http {
     /// A connector that has no connections yet.
     pub fn new(settings: Settings) -> Self {
         let pool = Pool::new(Dial::new(&settings), SystemClock, Rules::default());
+        let answers = Answers::new(settings.limits.sign_in);
+        let memory = Memory {
+            signins: SignIns::new(settings.git.clone(), answers),
+            moved: Mutex::default(),
+        };
         Self {
             settings,
             pool: Arc::new(pool),
+            memory: Arc::new(memory),
         }
-    }
-
-    fn target(&self, address: &Address, choice: &Choice) -> Result<Target, Failure> {
-        let no_host = || Failure::new(FailureKind::Unreachable, "the address names no host");
-        let host = address.host().ok_or_else(no_host)?;
-        let (scheme, usual) = match address.kind() {
-            Kind::Https => ("https", 443),
-            _ => ("http", 80),
-        };
-        let port = address.port().unwrap_or(usual);
-        let mut authority = match host.contains(':') {
-            true => format!("[{host}]"),
-            false => host.to_owned(),
-        };
-        if port != usual {
-            authority = format!("{authority}:{port}");
-        }
-        Ok(Target {
-            key: Key {
-                scheme,
-                user: None,
-                host: host.to_owned(),
-                port,
-                identity: String::new(),
-            },
-            authority,
-            // A fragment is for whoever shows a page, and is not sent.
-            base: address
-                .path()
-                .split('#')
-                .next()
-                .unwrap_or_default()
-                .trim_end_matches('/')
-                .to_owned(),
-            limit: choice.per_host.unwrap_or(NonZeroUsize::MAX),
-        })
     }
 }
 
@@ -169,10 +207,9 @@ impl Connector for Http {
         choice: &Choice,
     ) -> Result<Box<dyn Exchange>, Failure> {
         let mut report = Report::default();
-        let opened = context.check().and_then(|()| {
-            let target = self.target(address, choice)?;
-            exchange::open(self, context, target, service, &mut report)
-        });
+        let opened = context
+            .check()
+            .and_then(|()| exchange::open(self, context, address, service, choice, &mut report));
         match opened {
             Ok(exchange) => Ok(Box::new(exchange)),
             Err(failure) => Err(failure.with_report(report)),

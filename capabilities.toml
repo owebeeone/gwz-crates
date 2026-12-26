@@ -59,7 +59,7 @@ users = ["gwz-core"]
 name = "remember a credential helper's answer for one command"
 owner = "gwz-credentials"
 entry = "Answers"
-users = ["planned: 5.5"]
+users = ["gwz-http"]
 
 [[capability]]
 name = "choose the SSH identities for a sign-in, and sign with them"

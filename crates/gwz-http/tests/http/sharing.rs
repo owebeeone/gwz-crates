@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use gwz_connect::{Choice, Connector, Service};
 
 use crate::far::{
-    Act, LIST, Mode, Server, answer, chunk, connector, context, good, head, list, open, read_all,
-    serve, trusted,
+    Act, LIST, Mode, Server, chunk, connector, context, good, head, list, open, read_all, serve,
+    trusted,
 };
 
 /// Lists, and then a round of the transfer, under `limit`.
@@ -169,30 +169,6 @@ fn a_dropped_exchange_closes_its_connection() {
     server.seen.quiet();
 }
 
-#[test]
-fn a_request_of_more_than_a_mebibyte_is_refused() {
-    let server = serve(Mode::Plain, |request| {
-        let length = request.body.len().to_string().into_bytes();
-        vec![answer(200, &crate::far::result_of(request), &length)]
-    });
-    let connector = connector(None);
-    let address = server.address("r");
-    let mut whole = open(&connector, &address, Service::UploadPack).unwrap();
-    whole.write(&context(), &vec![0; 1 << 20]).unwrap();
-    assert_eq!(read_all(&mut *whole).unwrap(), b"1048576");
-    let mut long = open(&connector, &address, Service::UploadPack).unwrap();
-    long.write(&context(), &vec![0; 1 << 20]).unwrap();
-    let refused = long.write(&context(), b"x").unwrap_err();
-    assert_eq!(refused.kind(), gwz_connect::FailureKind::Protocol);
-    assert!(
-        refused.to_string().contains("too long for now"),
-        "{refused}"
-    );
-    assert_eq!(server.seen.requests().len(), 1);
-}
-
-/// The tickets that a server of TLS 1.3 sends after the handshake do not make a new
-/// connection look dead.
 #[test]
 fn a_new_encrypted_connection_carries_the_transfer_it_was_opened_for() {
     let trust = trusted("tickets");

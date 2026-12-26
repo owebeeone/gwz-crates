@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
@@ -166,7 +166,9 @@ async fn dial(
         stall: Arc::clone(&stall),
         heard: Arc::default(),
         taken: 0,
+        deaf: None,
     };
+    let deaf = Arc::new(AtomicBool::new(false));
     let heard = Arc::new(AtomicU64::new(0));
     if let Some(trust) = trust {
         let name = ServerName::try_from(host.to_owned()).map_err(|_| {
@@ -180,9 +182,11 @@ async fn dial(
             stall: Arc::clone(&stall),
             heard: Arc::clone(&heard),
             taken: 0,
+            deaf: Some(Arc::clone(&deaf)),
         };
     } else {
         stream.heard = Arc::clone(&heard);
+        stream.deaf = Some(Arc::clone(&deaf));
     }
     let (sender, link) = http1::handshake(TokioIo::new(stream))
         .await
@@ -196,6 +200,7 @@ async fn dial(
         look,
         stall,
         heard,
+        deaf,
         connecting: Default::default(),
     })
 }

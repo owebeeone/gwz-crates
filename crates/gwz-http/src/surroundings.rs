@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Limits, Settings};
+use crate::{Git, Limits, Settings};
 
 impl Settings {
     /// What every GWZ program uses: the certificates that `GIT_SSL_CAINFO`,
@@ -19,6 +19,7 @@ impl Settings {
                 silence,
                 ..Limits::default()
             },
+            git: Git::default(),
         }
     }
 }

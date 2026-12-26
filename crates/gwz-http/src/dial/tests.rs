@@ -28,6 +28,7 @@ fn a_look_up_that_ends_after_its_connector_is_gone_says_nothing() {
         ssl_cert_file: None,
         ssl_cert_dir: None,
         limits: Limits::default(),
+        git: crate::Git::default(),
     });
     dial.look_up = |_, port| {
         thread::sleep(Duration::from_millis(300));

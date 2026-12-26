@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gwz_connect::{CallContext, Cancel, Choice, Connector, Exchange, Failure, Service};
 use gwz_git_url::{Address, Platform, parse};
-use gwz_http::{Http, Limits, Settings};
+use gwz_http::{Git, Http, Limits, Settings};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair,
@@ -268,6 +268,10 @@ fn take(stream: &mut impl Read) -> io::Result<Request> {
         head: head.to_owned(),
         body: Vec::new(),
     };
+    if request.header("transfer-encoding") == Some("chunked") {
+        request.body = chunks(stream)?;
+        return Ok(request);
+    }
     let length = request.header("content-length");
     request.body = vec![0; length.map_or(0, |length| length.parse().unwrap())];
     stream.read_exact(&mut request.body)?;
@@ -418,6 +422,7 @@ pub fn settings(file: Option<&PathBuf>, limits: Limits) -> Settings {
         ssl_cert_file: None,
         ssl_cert_dir: None,
         limits,
+        git: Git::default(),
     }
 }
 
@@ -457,4 +462,26 @@ pub fn list(connector: &Http, address: &Address) -> Result<Vec<u8>, Failure> {
     let all = read_all(&mut *exchange)?;
     exchange.finish(&context())?;
     Ok(all)
+}
+
+/// A body sent in chunks; an error if it does not come to its end.
+fn chunks(stream: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        while !line.ends_with(b"\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            line.push(byte[0]);
+        }
+        let size = String::from_utf8_lossy(&line);
+        let size = usize::from_str_radix(size.trim(), 16).map_err(io::Error::other)?;
+        let start = body.len();
+        body.resize(start + size + 2, 0);
+        stream.read_exact(&mut body[start..])?;
+        body.truncate(start + size);
+        if size == 0 {
+            return Ok(body);
+        }
+    }
 }

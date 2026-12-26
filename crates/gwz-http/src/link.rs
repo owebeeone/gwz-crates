@@ -1,20 +1,18 @@
 //! One connection, which the thread that uses it drives.
 
-use std::convert::Infallible;
 use std::io;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytes::Bytes;
 use gwz_connect::{CallContext, Failure, Stall, within};
-use hyper::body::{Body, Frame, SizeHint};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::body::Body;
 use crate::dial::LATE;
 
 /// A socket, or the encryption on one.
@@ -35,6 +33,24 @@ pub(crate) struct Watched {
     pub(crate) heard: Arc<AtomicU64>,
     /// What was read since the socket last had nothing.
     pub(crate) taken: usize,
+    /// Set when a write has failed. The server may have answered before it closed, so
+    /// the failure is left for the reading side to find. `None` passes a failure on, as
+    /// the layer below the encryption does.
+    pub(crate) deaf: Option<Arc<AtomicBool>>,
+}
+
+impl Watched {
+    fn is_deaf(&self) -> bool {
+        let deaf = self.deaf.as_ref();
+        deaf.is_some_and(|deaf| deaf.load(Ordering::Relaxed))
+    }
+
+    /// Whether this layer keeps a failed write to itself, which it then notes.
+    fn go_deaf(&self) -> bool {
+        let deaf = self.deaf.as_ref();
+        deaf.inspect(|deaf| deaf.store(true, Ordering::Relaxed))
+            .is_some()
+    }
 }
 
 impl AsyncRead for Watched {
@@ -69,15 +85,27 @@ impl AsyncWrite for Watched {
         task: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if self.is_deaf() {
+            return Poll::Pending;
+        }
         let polled = Pin::new(&mut self.inner).poll_write(task, data);
-        if matches!(polled, Poll::Ready(Ok(1..))) {
-            self.stall.moved();
+        match polled {
+            Poll::Ready(Ok(1..)) => self.stall.moved(),
+            Poll::Ready(Err(_)) if self.go_deaf() => return Poll::Pending,
+            _ => {}
         }
         polled
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, task: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(task)
+        if self.is_deaf() {
+            return Poll::Pending;
+        }
+        let polled = Pin::new(&mut self.inner).poll_flush(task);
+        if matches!(polled, Poll::Ready(Err(_))) && self.go_deaf() {
+            return Poll::Pending;
+        }
+        polled
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, task: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -85,36 +113,12 @@ impl AsyncWrite for Watched {
     }
 }
 
-/// The body of a request, which is held whole.
-pub(crate) struct Whole(pub(crate) Bytes);
-
-impl Body for Whole {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        let data = std::mem::take(&mut self.0);
-        Poll::Ready((!data.is_empty()).then(|| Ok(Frame::data(data))))
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.0.len() as u64)
-    }
-}
-
 /// What reads from the socket and writes to it, for the requests of one sender.
-pub(crate) type Link = Option<http1::Connection<TokioIo<Watched>, Whole>>;
+pub(crate) type Link = Option<http1::Connection<TokioIo<Watched>, Body>>;
 
 /// A connection that is ready for requests. Dropping it closes the socket.
 pub(crate) struct Conn {
-    pub(crate) sender: http1::SendRequest<Whole>,
+    pub(crate) sender: http1::SendRequest<Body>,
     /// `None` once the connection has ended.
     pub(crate) link: Link,
     /// A second handle of the socket, to look at it between two exchanges.
@@ -122,6 +126,8 @@ pub(crate) struct Conn {
     pub(crate) stall: Arc<Stall>,
     /// How many bytes of answers have arrived.
     pub(crate) heard: Arc<AtomicU64>,
+    /// Set when a write on it has failed.
+    pub(crate) deaf: Arc<AtomicBool>,
     /// How long connecting took.
     pub(crate) connecting: Duration,
 }
@@ -148,7 +154,8 @@ impl Conn {
 
     /// Whether the connection has not ended.
     pub(crate) fn open(&self) -> bool {
-        self.link.is_some() && !self.sender.is_closed()
+        let heard = !self.deaf.load(Ordering::Relaxed);
+        heard && self.link.is_some() && !self.sender.is_closed()
     }
 }
 

@@ -46,8 +46,8 @@ fn requests_are_as_those_of_git() {
 fn a_refusal_is_told_by_its_kind_and_shows_no_password() {
     use FailureKind::{Busy, Protocol, ServerRefused, SignInRefused};
     for (status, kind, part) in [
-        (401, SignInRefused, "sign-in"),
-        (403, SignInRefused, "sign-in"),
+        (401, SignInRefused, "way to sign in"),
+        (403, SignInRefused, "refused access"),
         (404, ServerRefused, "not found"),
         (410, ServerRefused, "not found"),
         (429, Busy, "too busy"),
@@ -65,7 +65,10 @@ fn a_refusal_is_told_by_its_kind_and_shows_no_password() {
         assert_eq!(failure.kind(), kind, "{status}: {failure}");
         let shown = format!("{failure} {failure:?} {connector:?} {:?}", address(&text));
         assert!(failure.to_string().contains(part), "{status}: {failure}");
-        assert!(failure.to_string().ends_with("The server said: go away") || status == 200);
+        assert!(
+            failure.to_string().ends_with("The server said: go away")
+                || [200, 301].contains(&status)
+        );
         for secret in ["s3cret", "hidden", HOST] {
             assert!(!shown.contains(secret), "{status}: {shown}");
         }

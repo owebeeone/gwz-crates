@@ -12,8 +12,10 @@ rust_library(
     edition = "2024",
     deps = [
         "//gwz-crates/crates/gwz-connect:gwz_connect",
+        "//gwz-crates/crates/gwz-credentials:gwz_credentials",
         "//gwz-crates/crates/gwz-git-url:gwz_git_url",
         "//gwz-crates/crates/gwz-pool:gwz_pool",
+        "//gwz-crates/crates/gwz-process:gwz_process",
         "@gwz_core_crates//:aws-lc-rs",
         "@gwz_core_crates//:bytes",
         "@gwz_core_crates//:cfg-if",

@@ -1,24 +1,31 @@
-//! One service of Git: a list, or one round of a transfer, as one request.
+//! One service of Git: a list, or one round of a transfer. It takes more than one
+//! request where the server asks for a sign-in, redirects, or the request is long.
 
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
-use gwz_connect::{CallContext, Exchange, Failure, FailureKind, Report, Service, Stall};
+use gwz_connect::{
+    CallContext, Choice, Exchange, Failure, FailureKind, Redirects, Report, Service, Stall,
+};
+use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
-use hyper::body::{Body, Incoming};
+use hyper::body::{Body as _, Incoming};
 use hyper::{Method, Request, Response, header};
 use socket2::SockRef;
 
+use crate::auth::{Scope, Token, holds, offers_basic};
+use crate::body::Body;
 use crate::dial::{Dial, LATE};
-use crate::link::{Whole, drive};
-use crate::{Http, Limits};
+use crate::link::drive;
+use crate::upload::Upload;
+use crate::{Http, Limits, Memory, redirect};
 
 /// The most of a request that is held.
-const HELD: usize = 1 << 20;
+pub(crate) const HELD: usize = 1 << 20;
 /// The most of an unread answer that is read so that its connection can serve again,
 /// how long the server may be silent meanwhile, and how long it may take in all.
 const REST: usize = 64 * 1024;
@@ -32,6 +39,7 @@ const SPENT: usize = 64 * 1024;
 const WORDS: usize = 4096;
 
 /// Where the requests of an exchange go.
+#[derive(Clone)]
 pub(crate) struct Target {
     pub(crate) key: Key,
     /// The host as a request names it, with a port that is not the usual one.
@@ -41,8 +49,52 @@ pub(crate) struct Target {
     pub(crate) limit: NonZeroUsize,
 }
 
+impl Target {
+    pub(crate) fn new(address: &Address, limit: NonZeroUsize) -> Result<Self, Failure> {
+        let no_host = || Failure::new(FailureKind::Unreachable, "the address names no host");
+        let host = address.host().ok_or_else(no_host)?;
+        let (scheme, usual) = match address.kind() {
+            Kind::Https => ("https", 443),
+            _ => ("http", 80),
+        };
+        let port = address.port().unwrap_or(usual);
+        let mut authority = match host.contains(':') {
+            true => format!("[{host}]"),
+            false => host.to_owned(),
+        };
+        if port != usual {
+            authority = format!("{authority}:{port}");
+        }
+        Ok(Self {
+            key: Key {
+                scheme,
+                user: None,
+                host: host.to_owned(),
+                port,
+                identity: String::new(),
+            },
+            authority,
+            // A fragment is for whoever shows a page, and is not sent.
+            base: address
+                .path()
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_owned(),
+            limit,
+        })
+    }
+
+    /// The same scheme, host and port.
+    fn origin_of(&self, other: &Self) -> bool {
+        let (own, other) = (&self.key, &other.key);
+        (own.scheme, &own.host, own.port) == (other.scheme, &other.host, other.port)
+    }
+}
+
 /// Where the answer is.
-enum Answer {
+pub(crate) enum Answer {
     /// No request was sent.
     Unasked,
     /// Its head has arrived and was not looked at.
@@ -54,42 +106,75 @@ enum Answer {
 
 pub(crate) struct Started {
     pool: Arc<Pool<Dial>>,
-    limits: Limits,
+    memory: Arc<Memory>,
+    pub(crate) limits: Limits,
     version: String,
+    redirects: Redirects,
+    /// The address's own target, the only origin that a password goes to.
+    home: Target,
     target: Target,
+    /// Set once a redirect has led to another origin: then nothing is signed in to.
+    led_away: bool,
+    /// The user name in the address.
+    user: Option<String>,
+    /// The sign-in that the address itself holds.
+    own: Option<Arc<Token>>,
+    /// The sign-in chosen after a refusal.
+    offered: Option<Arc<Token>>,
     service: Service,
     /// Gone once the exchange is over, or the answer is.
-    lease: Option<Lease<Dial>>,
-    request: Vec<u8>,
-    answer: Answer,
+    pub(crate) lease: Option<Lease<Dial>>,
+    pub(crate) request: Vec<u8>,
+    /// Set when the request last sent was too long for its connection to serve again.
+    pub(crate) long: bool,
+    /// The request that is being sent in chunks.
+    pub(crate) upload: Option<Upload>,
+    pub(crate) answer: Answer,
     /// What has arrived of the answer and was not read.
     rest: Bytes,
     over: bool,
     report: Report,
 }
 
-/// Borrows a connection, and for a list sends the request and waits for the head of
-/// the answer. What that says is for the first read to tell.
+/// Borrows a connection, and for a list sends the request, signs in and follows
+/// redirects until there is a head of an answer. What that says is for the first read
+/// to tell.
 pub(crate) fn open(
     http: &Http,
     context: &CallContext,
-    target: Target,
+    address: &Address,
     service: Service,
+    choice: &Choice,
     report: &mut Report,
 ) -> Result<Started, Failure> {
+    let home = Target::new(address, choice.per_host.unwrap_or(NonZeroUsize::MAX))?;
+    let own = address.password().map(|password| {
+        let token = Token::of_address(address.user(), password);
+        Arc::new(token)
+    });
     let mut started = Started {
         pool: Arc::clone(&http.pool),
+        memory: Arc::clone(&http.memory),
         limits: http.settings.limits,
         version: http.settings.version.clone(),
-        target,
+        redirects: choice.redirects,
+        target: home.clone(),
+        home,
+        led_away: false,
+        user: address.user().map(str::to_owned),
+        own,
+        offered: None,
         service,
         lease: None,
         request: Vec::new(),
+        long: false,
+        upload: None,
         answer: Answer::Unasked,
         rest: Bytes::new(),
         over: false,
         report: Report::default(),
     };
+    started.follow_earlier();
     let done = started.begin(context);
     *report = started.report.clone();
     done.map(|()| started)
@@ -104,7 +189,7 @@ struct Lost {
     unheard: bool,
 }
 
-fn lost(error: hyper::Error) -> Failure {
+pub(crate) fn lost(error: hyper::Error) -> Failure {
     let (kind, text) = match error.is_parse() {
         true => (
             FailureKind::Protocol,
@@ -118,7 +203,7 @@ fn lost(error: hyper::Error) -> Failure {
     Failure::new(kind, text).with_source(error)
 }
 
-fn over() -> Failure {
+pub(crate) fn over() -> Failure {
     let text = "the exchange with the server is over";
     Failure::new(FailureKind::Protocol, text)
 }
@@ -138,29 +223,291 @@ impl Started {
         }
     }
 
-    /// A list may be asked once more, on another connection, if the first one dies
-    /// before a byte of an answer came.
+    fn content_type(&self) -> String {
+        let what = if self.lists() {
+            "advertisement"
+        } else {
+            "result"
+        };
+        format!("application/x-{}-{what}", self.name())
+    }
+
+    /// Goes where an earlier list of this address was led.
+    fn follow_earlier(&mut self) {
+        if self.redirects != Redirects::Follow {
+            return;
+        }
+        let moved = self.memory.moved.lock();
+        let moved = moved.unwrap_or_else(PoisonError::into_inner);
+        if let Some((target, led_away)) = moved.get(&self.scope_of(&self.home)) {
+            let limit = self.target.limit;
+            (self.target, self.led_away) = (target.clone(), *led_away);
+            self.target.limit = limit;
+        }
+    }
+
+    /// What a sign-in at `target` is good for. That of the address itself is also what
+    /// a redirect of its list is kept by.
+    fn scope_of(&self, target: &Target) -> Scope {
+        let key = &target.key;
+        Scope {
+            scheme: key.scheme,
+            host: key.host.clone(),
+            port: key.port,
+            path: target.base.clone(),
+            user: self.user.clone(),
+            push: matches!(
+                self.service,
+                Service::ReceivePackList | Service::ReceivePack
+            ),
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope_of(&self.target)
+    }
+
+    /// Whether a password may go where the requests go now.
+    fn may_sign_in(&self) -> bool {
+        !self.led_away && self.target.origin_of(&self.home)
+    }
+
+    /// The server refused `sent`.
+    pub(crate) fn refused(&self, sent: &Arc<Token>) -> Failure {
+        self.memory.signins.refused(&self.scope(), sent)
+    }
+
+    /// What to send with a request: what this exchange chose, or what was taken before.
+    pub(crate) fn token(&self) -> Option<Arc<Token>> {
+        if !self.may_sign_in() {
+            return None;
+        }
+        let known = || {
+            let taken = self.memory.signins.remembered(&self.scope())?;
+            Some(self.own.clone().unwrap_or(taken))
+        };
+        self.offered.clone().or_else(known)
+    }
+
     fn begin(&mut self, context: &CallContext) -> Result<(), Failure> {
-        let mut again = self.lists();
+        if self.lists() {
+            let response = self.ask(context, None, true)?;
+            self.answer = Answer::Unjudged(response);
+            return Ok(());
+        }
+        self.borrow(context)
+    }
+
+    /// Sends a request that can be sent again — a list, one that is held whole, or the
+    /// request of nothing before a long one — until the server does not refuse it for
+    /// want of a sign-in, and follows the redirects of a list. `harmless` is one that may
+    /// go out again also when the server may have had it.
+    pub(crate) fn ask(
+        &mut self,
+        context: &CallContext,
+        body: Option<&Bytes>,
+        harmless: bool,
+    ) -> Result<Response<Incoming>, Failure> {
+        // When the server first refused: the sign-in's one deadline begins there.
+        let mut since = None;
+        let result = self.rounds(context, body, harmless, &mut since);
+        if let Some(since) = since {
+            self.report.signing_in += since.elapsed();
+        }
+        result
+    }
+
+    fn rounds(
+        &mut self,
+        context: &CallContext,
+        body: Option<&Bytes>,
+        harmless: bool,
+        since: &mut Option<Instant>,
+    ) -> Result<Response<Incoming>, Failure> {
+        let mut redirects = 0;
+        let limit = self.limits.sign_in;
+        let bounded = |since: Option<Instant>| {
+            since.map_or_else(
+                || context.clone(),
+                |since| context.with_deadline(since + limit),
+            )
+        };
         loop {
-            let failure = match self.borrow(context) {
-                Ok(()) if !self.lists() => return Ok(()),
-                Ok(()) => match self.send(context) {
-                    Ok(response) => {
-                        self.answer = Answer::Unjudged(response);
-                        return Ok(());
+            let call = &bounded(*since);
+            let token = self.token();
+            let response = self.once(call, body, token.as_deref(), harmless);
+            let response = response.map_err(|failure| late(context, call, failure))?;
+            let status = response.status().as_u16();
+            match status {
+                401 => {
+                    since.get_or_insert_with(Instant::now);
+                    let call = &bounded(*since);
+                    self.sign_in(context, call, response, token)
+                        .map_err(|failure| late(context, call, failure))?;
+                }
+                301 | 302 | 303 | 307 | 308
+                    if body.is_none() && self.redirects == Redirects::Follow =>
+                {
+                    redirects += 1;
+                    if redirects > redirect::MOST {
+                        let text = "the server redirects too many times";
+                        return Err(Failure::new(FailureKind::Protocol, text));
                     }
-                    Err(lost) if !lost.unheard => return Err(lost.failure),
-                    Err(lost) => lost.failure,
+                    self.redirected(call, response)?;
+                }
+                _ => {
+                    if status == 200 {
+                        self.taken(token.as_ref(), &response, redirects > 0);
+                    }
+                    return Ok(response);
+                }
+            }
+        }
+    }
+
+    /// Answers a 401: chooses what to send next, or says why nothing is.
+    fn sign_in(
+        &mut self,
+        caller: &CallContext,
+        bounded: &CallContext,
+        response: Response<Incoming>,
+        sent: Option<Arc<Token>>,
+    ) -> Result<(), Failure> {
+        let basic = offers_basic(response.headers());
+        let words = self.words(bounded, response)?;
+        let told = |failure: Failure| match &words {
+            Some(words) => failure.with_server_words(words),
+            None => failure,
+        };
+        let refused = |text| told(Failure::new(FailureKind::SignInRefused, text));
+        if !self.may_sign_in() {
+            let text = "the server redirects to another host, where gwz signs in to nobody; set \
+                        the remote to the new address with `git remote set-url`";
+            return Err(refused(text));
+        }
+        let scope = self.scope();
+        if let Some(sent) = sent {
+            return Err(told(self.memory.signins.refused(&scope, &sent)));
+        }
+        if !basic {
+            let text = "the server asks for a way to sign in that gwz does not have here";
+            return Err(refused(text));
+        }
+        let (home, own) = (&self.home, self.own.as_ref());
+        let address = format!("{}://{}{}", home.key.scheme, home.authority, home.base);
+        let signins = &self.memory.signins;
+        let token = signins.offer(caller, bounded, &scope, &address, own);
+        let token = token.map_err(told)?;
+        self.offered = Some(token);
+        Ok(())
+    }
+
+    /// What a server said about a request it did not take, if that may be shown: short
+    /// plain text that repeats nothing of the sign-in. The answer is read out, so that
+    /// its connection can serve the next request, or else the connection is closed.
+    pub(crate) fn words(
+        &mut self,
+        context: &CallContext,
+        response: Response<Incoming>,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let kind = response.headers().get(header::CONTENT_TYPE);
+        let plain = kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain"));
+        let most = if plain { WORDS } else { REST };
+        let words = self.collect(context, &mut response.into_body(), most)?;
+        match words {
+            Some(_) => self.give_back(),
+            None => self.lease = None,
+        }
+        let (token, user) = (self.token(), self.user.as_deref().unwrap_or_default());
+        let shown = |words: &Vec<u8>| {
+            let repeats = token.as_ref().is_some_and(|token| token.shown_in(words));
+            plain && !repeats && !holds(words, user.as_bytes())
+        };
+        Ok(words.filter(shown))
+    }
+
+    /// The server has taken a request.
+    fn taken(&mut self, token: Option<&Arc<Token>>, response: &Response<Incoming>, led: bool) {
+        if let Some(token) = token {
+            self.memory.signins.accepted(&self.scope(), token);
+        }
+        if led && self.expected(response) {
+            let moved = self.memory.moved.lock();
+            let mut moved = moved.unwrap_or_else(PoisonError::into_inner);
+            moved.insert(
+                self.scope_of(&self.home),
+                (self.target.clone(), self.led_away),
+            );
+        }
+    }
+
+    /// Takes the target that a redirect of a list names.
+    fn redirected(
+        &mut self,
+        context: &CallContext,
+        response: Response<Incoming>,
+    ) -> Result<(), Failure> {
+        let location = response.headers().get(header::LOCATION);
+        let location = location.and_then(|place| place.to_str().ok());
+        let location = location.map(str::to_owned);
+        self.words(context, response)?;
+        let location = location.ok_or_else(|| {
+            let text = "the server redirects and does not say where to";
+            Failure::new(FailureKind::Protocol, text)
+        })?;
+        let tail = format!("/info/refs?service={}", self.name());
+        let target = redirect::follow(&self.target, &location, &tail, self.target.limit)?;
+        self.led_away |= !target.origin_of(&self.home);
+        (self.target, self.offered) = (target, None);
+        // The next request may go to another host.
+        self.lease = None;
+        Ok(())
+    }
+
+    /// One request and the head of its answer. It goes out again, on another
+    /// connection, only if nothing of an answer came and it is harmless, or if none of it
+    /// left.
+    fn once(
+        &mut self,
+        context: &CallContext,
+        body: Option<&Bytes>,
+        token: Option<&Token>,
+        harmless: bool,
+    ) -> Result<Response<Incoming>, Failure> {
+        let mut again = true;
+        loop {
+            let lost = match self.ready(context) {
+                Ok(()) => match self.send(context, body, token) {
+                    Ok(response) => return Ok(response),
+                    Err(lost) => lost,
                 },
-                Err(failure) => failure,
+                Err(failure) => Lost {
+                    failure,
+                    unsent: true,
+                    unheard: true,
+                },
             };
-            if !again || failure.kind() != FailureKind::ConnectionLost {
-                return Err(failure);
+            let repeatable = if harmless { lost.unheard } else { lost.unsent };
+            if !again || !repeatable || lost.failure.kind() != FailureKind::ConnectionLost {
+                return Err(lost.failure);
             }
             context.check()?;
             (again, self.lease) = (false, None);
         }
+    }
+
+    /// Has a connection that can be used: it may have been idle since it was borrowed,
+    /// and died then.
+    pub(crate) fn ready(&mut self, context: &CallContext) -> Result<(), Failure> {
+        let usable = match self.lease.as_deref_mut() {
+            Some(conn) => conn.usable(context)?,
+            None => false,
+        };
+        if !usable {
+            self.lease = None;
+            self.borrow(context)?;
+        }
+        Ok(())
     }
 
     /// Borrows a connection that is open. One that the server has closed while it was
@@ -193,12 +540,23 @@ impl Started {
     }
 
     /// Sends the request on the borrowed connection and waits for the head of the answer.
-    fn send(&mut self, context: &CallContext) -> Result<Response<Incoming>, Lost> {
-        let request = self.request().map_err(|failure| Lost {
+    fn send(
+        &mut self,
+        context: &CallContext,
+        body: Option<&Bytes>,
+        token: Option<&Token>,
+    ) -> Result<Response<Incoming>, Lost> {
+        let whole = Body::Whole(body.cloned().unwrap_or_default());
+        let request = self.request(body.is_none(), whole, token);
+        let request = request.map_err(|failure| Lost {
             failure,
             unsent: false,
             unheard: false,
         })?;
+        self.long = body.is_some_and(|body| body.len() > SPENT);
+        if token.is_some() {
+            self.report.identity = token.map(|token| token.kind);
+        }
         let conn = self.lease.as_deref_mut();
         let conn = conn.expect("borrowed before a request is sent");
         conn.stall.turn(self.limits.silence, LATE);
@@ -222,19 +580,26 @@ impl Started {
         })
     }
 
-    /// The request as Git would make it. No user name or password of the address is in
-    /// it.
-    fn request(&self) -> Result<Request<Whole>, Failure> {
+    /// The request as Git would make it. No user name or password is in its address.
+    pub(crate) fn request(
+        &self,
+        list: bool,
+        body: Body,
+        token: Option<&Token>,
+    ) -> Result<Request<Body>, Failure> {
         let (name, base) = (self.name(), &self.target.base);
-        let builder = Request::builder()
+        let mut builder = Request::builder()
             .header(header::HOST, &self.target.authority)
             .header(
                 header::USER_AGENT,
                 format!("git/2.0 (gwz {})", self.version),
             );
+        if let Some(value) = token.and_then(Token::header) {
+            builder = builder.header(header::AUTHORIZATION, value);
+        }
         // Git writes the service behind what the address may have of a query.
         let mark = if base.contains('?') { '&' } else { '?' };
-        let builder = match self.lists() {
+        let builder = match list {
             true => builder
                 .method(Method::GET)
                 .uri(format!("{base}/info/refs{mark}service={name}"))
@@ -248,36 +613,50 @@ impl Started {
                 )
                 .header(header::ACCEPT, format!("application/x-{name}-result")),
         };
-        let body = Whole(Bytes::copy_from_slice(&self.request));
         builder.body(body).map_err(|_| {
             let text = "the address has a host or a path that cannot be sent to a server";
             Failure::new(FailureKind::Protocol, text)
         })
     }
 
-    /// Sends the request of a transfer. It goes out again, on another connection, only
-    /// if none of it left.
+    /// Sends the request of a transfer that is held whole. A sign-in repeats it, for the
+    /// server has then done nothing with it.
     fn post(&mut self, context: &CallContext) -> Result<(), Failure> {
-        let mut again = true;
-        loop {
-            // It may have been idle since the open, and died then.
-            let usable = match self.lease.as_deref_mut() {
-                Some(conn) => conn.usable(context)?,
-                None => false,
-            };
-            if !usable {
-                self.lease = None;
-                self.borrow(context)?;
-            }
-            match self.send(context) {
-                Ok(response) => {
-                    self.answer = Answer::Unjudged(response);
-                    return Ok(());
-                }
-                Err(lost) if lost.unsent && again => (again, self.lease) = (false, None),
-                Err(lost) => return Err(lost.failure),
-            }
+        let body = Bytes::copy_from_slice(&self.request);
+        let response = self.ask(context, Some(&body), false)?;
+        self.answer = Answer::Unjudged(response);
+        Ok(())
+    }
+
+    /// Sends what is left of the request and takes the head of the answer.
+    fn sent(&mut self, context: &CallContext) -> Result<(), Failure> {
+        match (&self.answer, self.upload.is_some()) {
+            (Answer::Unasked, true) => self.complete(context),
+            (Answer::Unasked, false) => self.post(context),
+            _ => Ok(()),
         }
+    }
+
+    /// The failure that the head of an answer which is no good is told as.
+    pub(crate) fn refuse(
+        &mut self,
+        context: &CallContext,
+        response: Response<Incoming>,
+    ) -> Result<Failure, Failure> {
+        let failure = refusal(response.status().as_u16());
+        Ok(match self.words(context, response)? {
+            Some(words) => failure.with_server_words(&words),
+            None => failure,
+        })
+    }
+
+    /// Whether the answer is the one that the request asks for.
+    fn expected(&self, response: &Response<Incoming>) -> bool {
+        let kind = response.headers().get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+        // Without what may follow the type, such as a character set.
+        let bare = kind.split(';').next().unwrap_or_default().trim();
+        response.status() == 200 && bare.eq_ignore_ascii_case(&self.content_type())
     }
 
     /// Looks at the head of the answer, if nobody has.
@@ -289,31 +668,11 @@ impl Started {
                 return Ok(());
             }
         };
-        let status = response.status().as_u16();
-        let kind = response.headers().get(header::CONTENT_TYPE);
-        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
-        let what = if self.lists() {
-            "advertisement"
-        } else {
-            "result"
-        };
-        let expected = format!("application/x-{}-{what}", self.name());
-        // Without what may follow the type, such as a character set.
-        let bare = kind.split(';').next().unwrap_or_default().trim();
-        if status == 200 && bare.eq_ignore_ascii_case(&expected) {
+        if self.expected(&response) {
             self.answer = Answer::Body(response.into_body());
             return Ok(());
         }
-        let plain = kind.starts_with("text/plain");
-        let failure = refusal(status);
-        let words = match plain {
-            true => self.collect(context, &mut response.into_body(), WORDS)?,
-            false => None,
-        };
-        Err(match words {
-            Some(words) => failure.with_server_words(&words),
-            None => failure,
-        })
+        Err(self.refuse(context, response)?)
     }
 
     /// The next part of the answer, or `None` at its end.
@@ -368,19 +727,16 @@ impl Started {
 
     /// Gives the connection back, the answer having been read to its end.
     fn give_back(&mut self) {
-        self.answer = Answer::Done;
         if let Some(lease) = self.lease.take()
             && lease.open()
-            && self.request.len() <= SPENT
+            && !self.long
         {
             lease.clean();
         }
     }
 
     fn take(&mut self, context: &CallContext, buffer: &mut [u8]) -> Result<usize, Failure> {
-        if let Answer::Unasked = self.answer {
-            self.post(context)?;
-        }
+        self.sent(context)?;
         self.judge(context)?;
         if let Some(conn) = &self.lease {
             conn.stall.turn(self.limits.silence, LATE);
@@ -412,10 +768,8 @@ impl Started {
     fn end(&mut self, context: &CallContext) -> Result<(), Failure> {
         // Git may not read the answer to what it wrote, as for a push that the server
         // makes no report of.
-        if let Answer::Unasked = self.answer
-            && !self.request.is_empty()
-        {
-            self.post(context)?;
+        if self.upload.is_some() || !self.request.is_empty() {
+            self.sent(context)?;
         }
         let pushes = self.service == Service::ReceivePack;
         if pushes {
@@ -458,9 +812,19 @@ impl Started {
         self.report.transferring += started.elapsed();
         if result.is_err() {
             (self.over, self.lease, self.answer) = (true, None, Answer::Done);
+            self.upload = None;
         }
         result
     }
+}
+
+/// `failure`, or that the sign-in took too long where it is only the sign-in's own
+/// deadline that has passed.
+fn late(caller: &CallContext, bounded: &CallContext, failure: Failure) -> Failure {
+    if bounded.check().is_err() && caller.check().is_ok() {
+        return Failure::new(FailureKind::TimedOut, "signing in took too long");
+    }
+    failure
 }
 
 fn refusal(status: u16) -> Failure {
@@ -468,11 +832,16 @@ fn refusal(status: u16) -> Failure {
         200 => (FailureKind::Protocol, "no Git repository answers there"),
         300..=399 => (
             FailureKind::Protocol,
-            "the server redirects to another address, which gwz does not follow yet",
+            "the server redirects to another address, and gwz does not follow that here",
         ),
-        401 | 403 => (
+        401 => (
             FailureKind::SignInRefused,
-            "the server asks for a sign-in, which gwz does not do over HTTP yet",
+            "the server asked for a sign-in in the middle of a request, which gwz does not \
+             send twice",
+        ),
+        403 => (
+            FailureKind::SignInRefused,
+            "the server refused access to the repository (403); the account may lack the right",
         ),
         404 | 410 => (
             FailureKind::ServerRefused,
@@ -493,18 +862,7 @@ impl Exchange for Started {
     }
 
     fn write(&mut self, context: &CallContext, data: &[u8]) -> Result<(), Failure> {
-        self.call(context, |this| {
-            if !matches!(this.answer, Answer::Unasked) {
-                let text = "a request was written after it had been sent";
-                return Err(Failure::new(FailureKind::Protocol, text));
-            }
-            if data.len() > HELD - this.request.len() {
-                let text = "the request is too long for now: gwz sends at most 1 MiB over HTTP";
-                return Err(Failure::new(FailureKind::Protocol, text));
-            }
-            this.request.extend_from_slice(data);
-            Ok(())
-        })
+        self.call(context, |this| this.put(context, data))
     }
 
     fn finish(&mut self, context: &CallContext) -> Result<(), Failure> {
