@@ -55,4 +55,6 @@ mod seam;
 pub use cancel::{Cancel, CancelGuard};
 pub use context::CallContext;
 pub use failure::{Failure, FailureKind};
-pub use seam::{Choice, Connector, Exchange, IdentityKind, Report, Service, Shape};
+pub use seam::{
+    Choice, Connector, Exchange, IdentityKind, Proxy, Redirects, Report, Service, Shape,
+};

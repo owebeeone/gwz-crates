@@ -20,11 +20,13 @@ use gwz_connect::{
 use gwz_connect_testkit::{Fake, contract, far_end};
 use gwz_git_url::{Address, Platform, parse};
 
-const KINDS: [FailureKind; 9] = [
+const KINDS: [FailureKind; 11] = [
     FailureKind::Unreachable,
     FailureKind::TimedOut,
     FailureKind::ConnectionLost,
     FailureKind::SignInRefused,
+    FailureKind::ProxyRefused,
+    FailureKind::BadSetting,
     FailureKind::ServerIdentity,
     FailureKind::ServerRefused,
     FailureKind::Protocol,
@@ -37,12 +39,13 @@ const SERVICES: [Service; 4] = [
     Service::ReceivePackList,
     Service::ReceivePack,
 ];
-const IDENTITIES: [Option<IdentityKind>; 5] = [
+const IDENTITIES: [Option<IdentityKind>; 6] = [
     None,
     Some(IdentityKind::Agent),
     Some(IdentityKind::KeyFile),
     Some(IdentityKind::Password),
     Some(IdentityKind::Helper),
+    Some(IdentityKind::Session),
 ];
 // The first byte of a message to the child.
 const OPEN: u8 = 0;
@@ -206,6 +209,7 @@ fn open(fake: &Fake, context: &CallContext, body: &[u8]) -> Result<Box<dyn Excha
     let choice = Choice {
         identity: (!key.is_empty()).then(|| key.into()),
         per_host: limit,
+        ..Choice::default()
     };
     let address = parse(text, Platform::Unix);
     fake.open(context, &address, SERVICES[usize::from(body[0])], &choice)

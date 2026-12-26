@@ -1,3 +1,4 @@
+use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -32,9 +33,29 @@ pub enum Shape {
     Requests,
 }
 
-/// What the caller has settled about reaching a remote. It holds no credential.
-/// The remote's settings for redirects and proxies join it with the first
-/// connector that needs them, the one for HTTPS.
+/// A proxy as a setting of Git names it: a URL, or nothing for "no proxy". It may hold a
+/// password, so `Debug` shows none of it, and no failure may repeat it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Proxy(pub String);
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Proxy(..)")
+    }
+}
+
+/// Whether to follow a redirect of a list action. That of a transfer is never followed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Redirects {
+    /// Follow it, as Git does unless it is told otherwise.
+    #[default]
+    Follow,
+    /// Fail with [`FailureKind::Protocol`](crate::FailureKind::Protocol).
+    Refuse,
+}
+
+/// What the caller has settled about reaching a remote. It holds no credential,
+/// but for that of a proxy. What a protocol has no use for, its connector ignores.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     /// The key file that the remote's configuration names. The connector then
@@ -43,6 +64,11 @@ pub struct Choice {
     /// The most connections to have to one host at a time. An open beyond it
     /// waits for a place, within its context, and does not fail for it.
     pub per_host: Option<NonZeroUsize>,
+    /// The proxy that Git's configuration names for the remote. `None` leaves it to the
+    /// environment and the system.
+    pub proxy: Option<Proxy>,
+    /// What the configuration says about redirects.
+    pub redirects: Redirects,
 }
 
 /// The kind of identity a server was offered.
@@ -56,6 +82,8 @@ pub enum IdentityKind {
     Password,
     /// A password from a credential helper.
     Helper,
+    /// The user's session on this machine, as Windows offers it.
+    Session,
 }
 
 /// What one exchange did, for people and for measuring. It has no room for an

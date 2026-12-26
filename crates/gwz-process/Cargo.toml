@@ -11,7 +11,7 @@ include.workspace = true
 
 [dependencies]
 cfg-if = "1"
-gwz-connect = { version = "0.1.0", path = "../gwz-connect" }
+gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

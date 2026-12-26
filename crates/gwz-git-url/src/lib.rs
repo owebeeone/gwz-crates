@@ -94,7 +94,6 @@ pub struct Address {
     port: Option<u16>,
     path: String,
     written: String,
-    /// That of an HTTP address is only known to be there.
     has_password: bool,
     password: Option<String>,
 }
@@ -120,8 +119,8 @@ impl Address {
         self.over_ssh
     }
 
-    /// The user name in an address served over SSH or `git://`, decoded, without
-    /// a password that follows it. That of an HTTP address is not told.
+    /// The user name in a network address, decoded, without a password that follows
+    /// it. In an HTTP address it can be a token: never show that one.
     pub fn user(&self) -> Option<&str> {
         self.user.as_deref()
     }
@@ -157,7 +156,8 @@ impl Address {
         self.has_password
     }
 
-    /// The password in an address served over SSH, decoded. An empty one is none.
+    /// The password in an address served over SSH or HTTP, decoded. An empty one is
+    /// none, though [`has_password`](Self::has_password) tells that it is there.
     /// Never show it: neither does anything else here.
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref()
@@ -361,9 +361,10 @@ fn set_server(
 
 /// Host and port of an `http://` or `https://` authority.
 fn set_web_server(authority: &str, address: &mut Address) -> Result<(), Problem> {
-    let server = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, server)| server);
+    let (user, server) = authority.rsplit_once('@').unwrap_or(("", authority));
+    let (name, password) = user.split_once(':').unwrap_or((user, ""));
+    let filled = |part| decode(part).map(|text| Some(text).filter(|text| !text.is_empty()));
+    (address.user, address.password) = (filled(name)?, filled(password)?);
     let ipv6 = server.starts_with('[');
     let (host, port) = match server.strip_prefix('[') {
         Some(bracketed) => {

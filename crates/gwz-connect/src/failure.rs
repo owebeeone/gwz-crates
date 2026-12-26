@@ -17,6 +17,10 @@ pub enum FailureKind {
     ConnectionLost,
     /// The server did not accept who we are, or nothing could be offered.
     SignInRefused,
+    /// A proxy on the way did not accept who we are, or nothing could be offered to it.
+    ProxyRefused,
+    /// A setting of the user cannot be used. The text names the setting, not its value.
+    BadSetting,
     /// The server could not prove who it is: an SSH host key that has changed,
     /// or a TLS certificate that is not trusted.
     ServerIdentity,
