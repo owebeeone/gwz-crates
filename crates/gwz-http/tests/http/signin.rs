@@ -319,6 +319,13 @@ fn nothing_that_was_refused_is_offered_again() {
         for _ in 0..2 {
             let failure = list(&connector, &address).unwrap_err();
             assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+            let identity = failure.report().and_then(|report| report.identity);
+            let known = [
+                Some(IdentityKind::Password),
+                Some(IdentityKind::Helper),
+                None,
+            ];
+            assert!(known.contains(&identity), "{identity:?}");
             let text = failure.to_string();
             assert!(
                 text.starts_with("the server refused the user name"),

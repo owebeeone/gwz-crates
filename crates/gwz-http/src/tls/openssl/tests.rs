@@ -12,8 +12,10 @@ const HASHED: &str = "0123abcd.0";
 fn every_layout_of_a_system_is_found_and_what_stands_for_it_is_kept_apart() {
     let folder = Folder::new("layouts");
     let [one, two] = ["one", "two"].map(|name| authority(name).cert);
-    let file = |name| Some((name, folder.0.join("named.pem")));
-    let (named, git) = (file("SSL_CERT_FILE"), file("GIT_SSL_CAINFO"));
+    let files = |names: &[&'static str]| -> Vec<_> {
+        let file = |name: &&'static str| (*name, folder.0.join("named.pem"));
+        names.iter().map(file).collect()
+    };
     let folders = Some("/nowhere".into());
     // Each file under the root, and which certificates count: with nothing named, with a
     // file by `SSL_CERT_FILE`, with one by `GIT_SSL_CAINFO`, and with `SSL_CERT_DIR`.
@@ -50,14 +52,17 @@ fn every_layout_of_a_system_is_found_and_what_stands_for_it_is_kept_apart() {
             fs::write(path, certificate.pem()).unwrap();
         }
         let settings = [
-            (None, None),
-            (named.clone(), None),
-            (git.clone(), None),
-            (None, folders.clone()),
+            (files(&[]), None),
+            (files(&["SSL_CERT_FILE"]), None),
+            (files(&["GIT_SSL_CAINFO"]), None),
+            (files(&[]), folders.clone()),
         ];
-        for (case, (file, folders)) in settings.into_iter().enumerate() {
+        let both = files(&["GIT_SSL_CAINFO", "SSL_CERT_FILE"]);
+        // With both, as with `SSL_CERT_FILE` alone.
+        let settings = settings.into_iter().chain([(both, None)]);
+        for (case, (files, folders)) in settings.enumerate() {
             let trust = Trust {
-                file,
+                files,
                 folders,
                 config: OnceLock::new(),
             };
@@ -67,7 +72,8 @@ fn every_layout_of_a_system_is_found_and_what_stands_for_it_is_kept_apart() {
                 false if found == two.der() => '2',
                 false => '?',
             });
-            assert_eq!(found.collect::<String>(), expected[case], "{at} {case}");
+            let expected = expected.get(case).unwrap_or(&expected[1]);
+            assert_eq!(&found.collect::<String>(), expected, "{at} {case}");
         }
     }
 }

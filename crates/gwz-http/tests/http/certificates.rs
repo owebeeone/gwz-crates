@@ -127,17 +127,34 @@ fn a_named_file_that_cannot_be_read_names_its_variable_and_not_itself() {
 }
 
 #[test]
-fn git_ssl_cainfo_wins_over_ssl_cert_file() {
-    let good_one = trusted("wins");
-    let server = serve(Mode::Tls(good_one.server.clone()), good);
-    let mut both = settings(Some(&good_one.file), Limits::default());
-    both.ssl_cert_file = Some(good_one.folder.0.join("gone"));
-    list(&Http::new(both), &server.address("r")).unwrap();
+fn the_files_of_both_variables_are_trusted() {
+    let [one, other] = ["both-one", "both-other"].map(trusted);
+    let both = Settings {
+        ssl_cert_file: Some(other.file.clone()),
+        ..settings(Some(&one.file), Limits::default())
+    };
+    let [first, second] = [&one, &other].map(|it| serve(Mode::Tls(it.server.clone()), good));
+    let connector = Http::new(both);
+    for server in [&first, &second] {
+        list(&connector, &server.address("r")).unwrap();
+    }
+    // Each one alone.
     let only = Settings {
-        ssl_cert_file: Some(good_one.file.clone()),
+        ssl_cert_file: Some(other.file.clone()),
         ..settings(None, Limits::default())
     };
-    list(&Http::new(only), &server.address("r")).unwrap();
+    let connector = Http::new(only);
+    list(&connector, &second.address("r")).unwrap();
+    let failure = list(&connector, &first.address("r")).unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::ServerIdentity, "{failure}");
+    // One that is gone is told, whatever the other one is.
+    let gone = Settings {
+        ssl_cert_file: Some(other.folder.0.join("gone")),
+        ..settings(Some(&one.file), Limits::default())
+    };
+    let failure = list(&Http::new(gone), &first.address("r")).unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::BadSetting, "{failure}");
+    assert!(failure.to_string().contains("SSL_CERT_FILE"), "{failure}");
 }
 
 /// Where the system does not check, a folder holds certificates under hashed names,

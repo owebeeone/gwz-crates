@@ -24,8 +24,8 @@ cfg_if::cfg_if! {
 
 /// What to trust. It is read once, at the first connection that needs it.
 pub(crate) struct Trust {
-    /// The file that the user named, and the variable that names it.
-    file: Option<(&'static str, PathBuf)>,
+    /// The files that the user named, each with the variable that names it.
+    files: Vec<(&'static str, PathBuf)>,
     /// The folders that the user named.
     folders: Option<std::ffi::OsString>,
     config: OnceLock<Result<Arc<ClientConfig>, (FailureKind, String)>>,
@@ -33,10 +33,13 @@ pub(crate) struct Trust {
 
 impl Trust {
     pub(crate) fn new(settings: &Settings) -> Self {
-        let named = |name, file: &Option<PathBuf>| file.clone().map(|file| (name, file));
+        let files = [
+            ("GIT_SSL_CAINFO", &settings.git_ssl_cainfo),
+            ("SSL_CERT_FILE", &settings.ssl_cert_file),
+        ];
+        let named = files.map(|(name, file)| file.clone().map(|file| (name, file)));
         Self {
-            file: named("GIT_SSL_CAINFO", &settings.git_ssl_cainfo)
-                .or_else(|| named("SSL_CERT_FILE", &settings.ssl_cert_file)),
+            files: named.into_iter().flatten().collect(),
             folders: settings.ssl_cert_dir.clone(),
             config: OnceLock::new(),
         }
@@ -59,15 +62,16 @@ impl Trust {
         Ok(Arc::new(builder.with_no_client_auth()))
     }
 
-    /// The certificates of the file that the user named, if they named one.
+    /// The certificates of the files that the user named.
     fn named(&self) -> Result<Vec<CertificateDer<'static>>, (FailureKind, String)> {
-        let Some((variable, file)) = &self.file else {
-            return Ok(Vec::new());
-        };
-        read(file).ok_or_else(|| {
-            let text = format!("the certificate file that {variable} names cannot be read");
-            (FailureKind::BadSetting, text)
-        })
+        let mut found = Vec::new();
+        for (variable, file) in &self.files {
+            found.extend(read(file).ok_or_else(|| {
+                let text = format!("the certificate file that {variable} names cannot be read");
+                (FailureKind::BadSetting, text)
+            })?);
+        }
+        Ok(found)
     }
 }
 

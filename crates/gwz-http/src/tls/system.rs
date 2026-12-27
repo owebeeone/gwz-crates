@@ -16,12 +16,15 @@ pub(super) fn verifier(
     // The system has no folders of certificates to add to.
     let _ = &trust.folders;
     let verifier = Verifier::new_with_extra_roots(trust.named()?, provider);
-    let verifier = verifier.map_err(|_| match &trust.file {
-        Some((variable, _)) => {
-            let text = format!("the system takes no certificate of the file that {variable} names");
+    let verifier = verifier.map_err(|_| match &*trust.files {
+        [] => unusable(),
+        files => {
+            let names: Vec<_> = files.iter().map(|(variable, _)| *variable).collect();
+            let names = names.join(" or ");
+            let text =
+                format!("the system does not take a certificate of the file that {names} names");
             (FailureKind::BadSetting, text)
         }
-        None => unusable(),
     })?;
     Ok(Arc::new(verifier))
 }

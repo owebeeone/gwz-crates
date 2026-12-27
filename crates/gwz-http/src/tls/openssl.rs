@@ -70,7 +70,8 @@ fn system(trust: &Trust, root: &Path) -> Vec<CertificateDer<'static>> {
     let mut found = home
         .as_ref()
         .map_or_else(Vec::new, |home| hashed(&home.join("certs")));
-    if !matches!(trust.file, Some(("SSL_CERT_FILE", _))) {
+    let mut names = trust.files.iter().map(|(variable, _)| *variable);
+    if !names.any(|variable| variable == "SSL_CERT_FILE") {
         found.extend(
             home.and_then(|home| read(&home.join("cert.pem")))
                 .unwrap_or_default(),

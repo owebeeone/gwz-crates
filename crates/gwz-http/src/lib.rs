@@ -8,8 +8,8 @@
 //! Nothing is offered before the server asks. The user and password of the address come
 //! first, for Basic, or its user alone with an empty password, which is how some servers
 //! take a token. Without them, on Windows, the session of the user (below). Else, or if
-//! what the address holds is refused, the user's
-//! credential helpers are asked, once for an address and for reading or writing. What a
+//! what the address holds is refused, the user's credential helpers are asked, once for
+//! an address and for reading or writing. What a
 //! server has taken is sent at once with the later requests for the same repository. A password
 //! goes to the scheme, host and port of the address, or where a redirect leads to the
 //! same host over `https`, and nowhere else; a redirect to elsewhere is followed and
@@ -138,10 +138,10 @@ use session::Begin;
 pub struct Settings {
     /// The version of the program, which it tells the server.
     pub version: String,
-    /// The file of certificates that `GIT_SSL_CAINFO` names. It wins over
-    /// [`ssl_cert_file`](Self::ssl_cert_file).
+    /// The file of certificates that `GIT_SSL_CAINFO` names. It is trusted beside all others.
     pub git_ssl_cainfo: Option<PathBuf>,
-    /// The file of certificates that `SSL_CERT_FILE` names.
+    /// The file of certificates that `SSL_CERT_FILE` names. Where the system does not check
+    /// certificates itself, it stands for the system's own file.
     pub ssl_cert_file: Option<PathBuf>,
     /// The folders of certificates that `SSL_CERT_DIR` names, separated by `:`. Only
     /// used where the system does not check certificates itself, and there as OpenSSL
