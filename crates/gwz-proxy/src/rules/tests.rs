@@ -1,4 +1,7 @@
-use super::{excluded, machine, read};
+use gwz_connect::Proxy;
+
+use super::{choose, excluded, machine, read};
+use crate::Proxies;
 
 #[test]
 fn a_setting_is_read_as_curl_reads_it() {
@@ -16,6 +19,25 @@ fn a_setting_is_read_as_curl_reads_it() {
         let hop = hop.unwrap_or_else(|failure| panic!("{value}: {failure}"));
         assert_eq!(hop.identity, expected, "{value}");
         assert_eq!(hop.sign_in.is_some(), !expected.contains("//@"));
+    }
+}
+
+/// Set and empty means none, also where a later one names a proxy. Measured with Git.
+#[test]
+fn an_empty_variable_switches_the_proxy_off() {
+    let set = |name, value: &str| Some((name, Proxy(value.to_owned())));
+    for (https, all, expected) in [
+        (set("https_proxy", ""), set("ALL_PROXY", "p:1"), None),
+        (None, set("all_proxy", ""), None),
+        (None, set("ALL_PROXY", "p:1"), Some("p")),
+    ] {
+        let proxies = Proxies {
+            https,
+            all,
+            ..Proxies::default()
+        };
+        let hop = choose(&proxies, None, true, "h.test").unwrap();
+        assert_eq!(hop.map(|hop| hop.host).as_deref(), expected);
     }
 }
 

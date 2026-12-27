@@ -282,6 +282,32 @@ fn without_a_session_a_password_is_what_is_left() {
     assert_eq!(helper.calls(), 2);
 }
 
+/// The same repository, first without a proxy and then through one that passes requests on.
+#[test]
+fn a_session_that_was_taken_is_not_used_through_a_proxy_that_passes_requests_on() {
+    let server = far(Mode::Plain, &["Negotiate", "Basic"], Manner::Connection);
+    let helper = Helper::gives("ways", "me", "pw1");
+    let connector = connector(&helper, stand_in);
+    let address = server.address("a");
+    list(&connector, &address).unwrap();
+    assert_eq!(helper.calls(), 0);
+    let far = proxy(Options::default());
+    let choice = Choice {
+        proxy: Some(Proxy(far.url(""))),
+        ..Choice::default()
+    };
+    let service = Service::UploadPackList;
+    let mut exchange = connector
+        .open(&context(), &address, service, &choice)
+        .unwrap();
+    read_all(&mut *exchange).unwrap();
+    assert_eq!(exchange.report().identity, Some(IdentityKind::Helper));
+    assert_eq!(helper.calls(), 1);
+    let heads = far.heads().join("\n").to_ascii_lowercase();
+    assert!(heads.contains("authorization: basic"), "{heads}");
+    assert!(!heads.contains("authorization: negotiate"), "{heads}");
+}
+
 #[test]
 fn the_sign_in_is_tied_to_the_certificate() {
     let trust = trusted("tied");

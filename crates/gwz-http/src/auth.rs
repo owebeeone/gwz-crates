@@ -55,10 +55,14 @@ impl Token {
         }
     }
 
-    /// The user and password that an address holds.
-    pub(crate) fn of_address(user: Option<&str>, password: &str) -> Self {
-        let user = user.unwrap_or_default();
+    /// The user and password that an address holds, or the user alone, which may be a token.
+    pub(crate) fn of_address(user: Option<&str>, password: Option<&str>) -> Self {
+        let [user, password] = [user, password].map(Option::unwrap_or_default);
         Self::new(user, password, IdentityKind::Password, None)
+    }
+
+    pub(crate) fn has_password(&self) -> bool {
+        !self.parts[1].is_empty()
     }
 
     /// The user's Windows session.
@@ -87,9 +91,16 @@ impl Token {
     }
 
     fn refusal(&self) -> Failure {
-        let text = match self.kind {
-            IdentityKind::Password => {
+        Failure::new(FailureKind::SignInRefused, self.refused())
+    }
+
+    fn refused(&self) -> String {
+        match self.kind {
+            IdentityKind::Password if self.has_password() => {
                 "the server refused the user name and password in the address".to_owned()
+            }
+            IdentityKind::Password => {
+                "the server refused the user name in the address without a password".to_owned()
             }
             IdentityKind::Session => {
                 "the server refused the account that you are signed in to Windows with; if it takes \
@@ -98,8 +109,7 @@ impl Token {
                     .to_owned()
             }
             _ => HelperError::Refused.to_string(),
-        };
-        Failure::new(FailureKind::SignInRefused, text)
+        }
     }
 }
 
@@ -207,10 +217,18 @@ pub(crate) fn aside<T: Send + 'static>(
     within(context, &Stall::new(None, LATE), answer)?.map_err(broke_down)
 }
 
-/// What the server said to an answer: taken, or refused for good.
-enum Kept {
-    Accepted(Arc<Token>),
-    Refused(Arc<Token>),
+/// What the server said to the sign-ins of one scope: taken, or refused for good.
+#[derive(Default)]
+struct Kept {
+    accepted: Option<Arc<Token>>,
+    refused: Vec<Arc<Token>>,
+}
+
+impl Kept {
+    fn has_refused(&self, token: &Token) -> bool {
+        let mut refused = self.refused.iter();
+        refused.any(|before| before.header == token.header)
+    }
 }
 
 /// The answers of one command, which the clones of a connector share.
@@ -233,18 +251,21 @@ impl SignIns {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What was accepted before, to be sent at once.
-    pub(crate) fn remembered(&self, scope: &Scope) -> Option<Arc<Token>> {
-        match self.kept().get(scope) {
-            Some(Kept::Accepted(token)) => Some(Arc::clone(token)),
-            _ => None,
-        }
+    /// What to send at once, where a sign-in was accepted before: that one, but for an
+    /// address with a password its `own`, unless that was refused.
+    pub(crate) fn remembered(&self, scope: &Scope, own: Option<&Arc<Token>>) -> Option<Arc<Token>> {
+        let kept = self.kept();
+        let kept = kept.get(scope)?;
+        let taken = kept.accepted.as_ref()?;
+        let own = own.filter(|own| own.has_password() && !kept.has_refused(own));
+        Some(Arc::clone(own.unwrap_or(taken)))
     }
 
     pub(crate) fn accepted(&self, scope: &Scope, token: &Arc<Token>) {
         let mut kept = self.kept();
-        if !matches!(kept.get(scope), Some(Kept::Refused(_))) {
-            kept.insert(scope.clone(), Kept::Accepted(Arc::clone(token)));
+        let kept = kept.entry(scope.clone()).or_default();
+        if !kept.has_refused(token) {
+            kept.accepted = Some(Arc::clone(token));
         }
     }
 
@@ -254,13 +275,18 @@ impl SignIns {
         if let Some(answer) = &token.answer {
             self.answers.refused(answer);
         }
-        self.kept()
-            .insert(scope.clone(), Kept::Refused(Arc::clone(token)));
+        let mut kept = self.kept();
+        let kept = kept.entry(scope.clone()).or_default();
+        kept.accepted.take_if(|taken| taken.header == token.header);
+        if !kept.has_refused(token) {
+            kept.refused.push(Arc::clone(token));
+        }
         token.refusal()
     }
 
-    /// What to send to a server that has refused a request without a sign-in: that of
-    /// the address, else what the helpers answer for `address`.
+    /// What to send to a server that has refused a request: that of the address, and once
+    /// this is refused, what the helpers answer for `address`. Git does the same for a user
+    /// name alone, but asks no helper after a password of the address.
     ///
     /// `caller` is the caller's own context, which a helper runs under; `bounded` ends
     /// the wait also when the sign-in as a whole has taken too long.
@@ -272,11 +298,17 @@ impl SignIns {
         address: &str,
         own: Option<&Arc<Token>>,
     ) -> Result<Arc<Token>, Failure> {
-        let token = match own {
-            Some(token) => Arc::clone(token),
-            None => Arc::new(self.ask(caller, bounded, scope, address)?),
+        let before = |own: &&Arc<Token>| {
+            let kept = self.kept();
+            kept.get(scope).is_some_and(|kept| kept.has_refused(own))
         };
-        self.not_refused(scope, token)
+        match (own, own.filter(before)) {
+            (Some(own), None) => Ok(Arc::clone(own)),
+            (_, refused) => {
+                let token = self.ask(caller, bounded, scope, address, refused)?;
+                self.not_refused(scope, Arc::new(token))
+            }
+        }
     }
 
     /// `token`, unless the server has refused it before.
@@ -286,18 +318,20 @@ impl SignIns {
         token: Arc<Token>,
     ) -> Result<Arc<Token>, Failure> {
         match self.kept().get(scope) {
-            Some(Kept::Refused(before)) if before.header == token.header => Err(token.refusal()),
+            Some(kept) if kept.has_refused(&token) => Err(token.refusal()),
             _ => Ok(token),
         }
     }
 
     /// Asks on a thread of its own: ending a helper can take longer than a cancel may.
+    /// `refused` is the sign-in of the address, if the server has refused it.
     fn ask(
         &self,
         caller: &CallContext,
         bounded: &CallContext,
         scope: &Scope,
         address: &str,
+        refused: Option<&Arc<Token>>,
     ) -> Result<Token, Failure> {
         let mut git = Program::new(&self.git.program);
         for (name, value) in &self.git.environment {
@@ -327,8 +361,9 @@ impl SignIns {
                     HelperError::Cancelled => FailureKind::Cancelled,
                     _ => FailureKind::SignInRefused,
                 };
-                let text = match *error {
-                    HelperError::Refused => error.to_string(),
+                let text = match (&*error, refused) {
+                    (HelperError::Refused, _) => error.to_string(),
+                    (_, Some(own)) => format!("{}, and {error}", own.refused()),
                     _ => format!("the server asks for a user name and password, but {error}"),
                 };
                 Err(Failure::new(kind, text))

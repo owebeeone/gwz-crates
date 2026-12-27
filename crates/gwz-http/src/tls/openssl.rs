@@ -1,4 +1,4 @@
-//! Elsewhere: what the user names, and only that; else what OpenSSL trusts by default.
+//! Elsewhere: what the user names, beside what OpenSSL trusts by default.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,16 @@ use rustls::{
 use super::{Trust, der, read};
 
 /// Where OpenSSL keeps certificates, by distribution.
-const HOMES: [&str; 3] = ["/usr/lib/ssl", "/etc/pki/tls", "/etc/ssl"];
+const HOMES: [&str; 3] = ["usr/lib/ssl", "etc/pki/tls", "etc/ssl"];
+
+/// Where systems keep all of them in one file that OpenSSL itself does not look for.
+const BUNDLES: [&str; 5] = [
+    "etc/ssl/certs/ca-certificates.crt",
+    "etc/pki/tls/certs/ca-bundle.crt",
+    "etc/ssl/certs/ca-bundle.crt",
+    "etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "etc/ssl/ca-bundle.pem",
+];
 
 pub(super) fn verifier(
     trust: &Trust,
@@ -27,12 +36,8 @@ pub(super) fn verifier(
     for folder in trust.folders.iter().flat_map(std::env::split_paths) {
         named.extend(hashed(&folder));
     }
-    let mut found = named.clone();
-    let home = HOMES.iter().map(Path::new).find(|home| home.is_dir());
-    if let Some(home) = home.filter(|_| trust.file.is_none() && trust.folders.is_none()) {
-        found.extend(read(&home.join("cert.pem")).unwrap_or_default());
-        found.extend(hashed(&home.join("certs")));
-    }
+    let mut found = system(trust, Path::new("/"));
+    found.extend(named.iter().cloned());
     let none = found.is_empty();
     let mut roots = RootCertStore::empty();
     // webpki does not ask of a root whether it is an authority's.
@@ -47,10 +52,35 @@ pub(super) fn verifier(
     }
     let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider).build();
     let inner = inner.map_err(|_| {
-        let text = "no trusted certificate was found".to_owned();
+        let text = "no trusted certificate was found; SSL_CERT_FILE can name a file that holds \
+                    those of the system"
+            .to_owned();
         (FailureKind::ServerIdentity, text)
     })?;
     Ok(Arc::new(Named { inner, named }))
+}
+
+/// The system's certificates below `root`, but for those that a setting stands for.
+fn system(trust: &Trust, root: &Path) -> Vec<CertificateDer<'static>> {
+    if trust.folders.is_some() {
+        return Vec::new();
+    }
+    let mut homes = HOMES.iter().map(|home| root.join(home));
+    let home = homes.find(|home| home.is_dir());
+    let mut found = home
+        .as_ref()
+        .map_or_else(Vec::new, |home| hashed(&home.join("certs")));
+    if !matches!(trust.file, Some(("SSL_CERT_FILE", _))) {
+        found.extend(
+            home.and_then(|home| read(&home.join("cert.pem")))
+                .unwrap_or_default(),
+        );
+        if found.is_empty() {
+            let mut bundles = BUNDLES.iter().map(|file| root.join(file));
+            found = bundles.find_map(|file| read(&file)).unwrap_or_default();
+        }
+    }
+    found
 }
 
 /// The certificates of `folder` that OpenSSL would find: those under a hashed name,
@@ -119,5 +149,11 @@ impl ServerCertVerifier for Named {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.inner.supported_verify_schemes()
+    }
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(test)] {
+        mod tests;
     }
 }

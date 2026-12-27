@@ -6,7 +6,9 @@
 //! # Sign-in
 //!
 //! Nothing is offered before the server asks. The user and password of the address come
-//! first, for Basic. Then, on Windows, the session of the user (below). Else the user's
+//! first, for Basic, or its user alone with an empty password, which is how some servers
+//! take a token. Without them, on Windows, the session of the user (below). Else, or if
+//! what the address holds is refused, the user's
 //! credential helpers are asked, once for an address and for reading or writing. What a
 //! server has taken is sent at once with the later requests for the same repository. A password
 //! goes to the scheme, host and port of the address, or where a redirect leads to the
@@ -54,9 +56,11 @@
 //!
 //! TLS 1.3, and TLS 1.2 with modern ciphers, with post-quantum key exchange first.
 //! On macOS and Windows the system checks the certificate, and a file that the
-//! [`Settings`] name is trusted beside what the system trusts. Elsewhere only what
-//! the settings name is trusted, if they name anything, and else what OpenSSL keeps
-//! in its default places. There only an authority's certificate vouches for others.
+//! [`Settings`] name is trusted beside what the system trusts. Elsewhere it is trusted
+//! beside what OpenSSL keeps in its default places, a file and a folder: the file of
+//! `SSL_CERT_FILE` stands for that file, and the folders of `SSL_CERT_DIR` for both. If
+//! nothing stands for them and they are empty, the system's bundle of certificates is
+//! read. There only an authority's certificate vouches for others.
 //! A server's certificate that is byte for byte one that was named is taken although
 //! it is no authority's, or one that is not named issued it; its host name, which is
 //! looked for in `subjectAltName` alone, its dates and its purpose are still checked.

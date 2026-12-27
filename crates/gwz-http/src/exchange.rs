@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
 use gwz_connect::{
-    CallContext, Choice, Exchange, Failure, FailureKind, Proxy, Redirects, Report, Service, Stall,
+    CallContext, Choice, Exchange, Failure, FailureKind, IdentityKind, Proxy, Redirects, Report,
+    Service, Stall,
 };
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
@@ -174,10 +175,10 @@ pub(crate) fn open(
     let ways = (http.settings.proxies.clone(), choice.proxy.clone());
     let limit = choice.per_host.unwrap_or(NonZeroUsize::MAX);
     let home = Target::new(address, limit)?.routed(&ways)?;
-    let own = address.password().map(|password| {
-        let token = Token::of_address(address.user(), password);
-        Arc::new(token)
-    });
+    let (user, password) = (address.user(), address.password());
+    let own = user
+        .or(password)
+        .map(|_| Arc::new(Token::of_address(user, password)));
     let mut started = Started {
         pool: Arc::clone(&http.pool),
         memory: Arc::clone(&http.memory),
@@ -324,8 +325,11 @@ impl Started {
             return None;
         }
         let known = || {
-            let taken = self.memory.signins.remembered(&self.scope())?;
-            Some(self.own.clone().unwrap_or(taken))
+            let signins = &self.memory.signins;
+            let taken = signins.remembered(&self.scope(), self.own.as_ref())?;
+            // Accepted on another way there: see `sign_in`.
+            let session = taken.session.is_some() && self.forwarder().is_some();
+            (!session).then_some(taken)
         };
         self.offered.clone().or_else(known)
     }
@@ -429,11 +433,16 @@ impl Started {
         }
         let scope = self.scope();
         if let Some(sent) = self.sent.clone() {
-            return Err(told(self.memory.signins.refused(&scope, &sent)));
+            let failure = self.memory.signins.refused(&scope, &sent);
+            // As the released gwz: after what the address holds a helper has its turn.
+            if !basic || !matches!(sent.kind, IdentityKind::Password) {
+                return Err(told(failure));
+            }
         }
         // As the released gwz: before a helper, whose turn does not come afterwards. A proxy
         // that passes requests on may use one connection to the server for many people.
-        let named = self.own.is_some() || (basic && self.user.is_some());
+        let password = self.own.as_ref().is_some_and(|own| own.has_password());
+        let named = password || (basic && self.user.is_some());
         let usable = self.memory.sessions.is_some() && self.forwarder().is_none();
         if let Some(package) = session.filter(|_| usable && !named) {
             let token = Arc::new(Token::of_session(package));
@@ -481,8 +490,8 @@ impl Started {
         let forwarder = self.forwarder();
         let quoted = plain && forwarder.is_none_or(|hop| hop.sign_in.is_none());
         let shown = |words: &Vec<u8>| {
-            let sent = self.sent.as_ref();
-            let repeats = sent.is_some_and(|token| token.shown_in(words));
+            let mut known = self.sent.iter().chain(&self.own);
+            let repeats = known.any(|token| token.shown_in(words));
             quoted && !repeats && !holds(words, user.as_bytes())
         };
         Ok(words.filter(shown))
@@ -964,12 +973,12 @@ fn refusal(status: u16) -> Failure {
             FailureKind::ServerRefused,
             "the server says that the repository is not found",
         ),
-        429 | 503 => (FailureKind::Busy, "the server is too busy; try again later"),
-        400..=499 => {
-            let text = format!("the server refused the request with status {status}");
-            return Failure::new(FailureKind::ServerRefused, text);
-        }
-        // Not a no, after which a clone leaves out a private repository.
+        451 => (
+            FailureKind::ServerRefused,
+            "the server may not give the repository, for legal reasons (451)",
+        ),
+        408 | 425 | 429 | 503 => (FailureKind::Busy, "the server is too busy; try again later"),
+        // Not a no to who asks, after which a clone leaves out a private repository.
         _ => {
             let text = format!("the server could not do the request (status {status})");
             return Failure::new(FailureKind::Protocol, text);

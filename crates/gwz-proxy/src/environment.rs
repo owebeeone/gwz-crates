@@ -39,10 +39,10 @@ impl Proxies {
     }
 
     fn from_variables(read: impl Fn(&str) -> Option<OsString>) -> Self {
-        // One that is not text stays one that cannot be used, and is not passed over.
+        // One that is not text stays one that cannot be used, and is not passed over. One
+        // that is empty says "none", and what would come after it does not count.
         let text = |name: &&'static str| {
-            let set = read(name).filter(|value| !value.is_empty());
-            set.map(|value| (*name, value.to_string_lossy().into_owned()))
+            read(name).map(|value| (*name, value.to_string_lossy().into_owned()))
         };
         let first = |names: &[&'static str]| names.iter().find_map(text);
         let proxy = |names| first(names).map(|(name, value)| (name, Proxy(value)));

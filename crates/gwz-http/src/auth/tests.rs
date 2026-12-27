@@ -13,7 +13,7 @@ fn a_header_is_that_of_basic() {
         ("", "a", "Basic OmE="),
         ("ab", "c", "Basic YWI6Yw=="),
     ] {
-        let token = Token::of_address(Some(user), password);
+        let token = Token::of_address(Some(user), Some(password));
         assert_eq!(token.header().unwrap().to_str().ok(), Some(header));
         assert_eq!(
             format!("{token:?} {:?}", token.header()),

@@ -28,18 +28,18 @@ fn the_proxy_variables_are_read_as_git_reads_them() {
     assert_eq!(named(&proxies.http), None);
     assert_eq!(named(&proxies.all), one("ALL_PROXY", "d"));
     assert_eq!(proxies.no_proxy.as_deref(), Some("e"));
-    // An empty variable is one that is not set.
+    // An empty variable switches off what would come after it.
     let proxies = read(&[
         ("https_proxy", ""),
         ("HTTPS_PROXY", "b"),
-        ("http_proxy", "c"),
-        ("all_proxy", "d"),
+        ("http_proxy", ""),
+        ("all_proxy", ""),
         ("ALL_PROXY", "x"),
         ("no_proxy", ""),
         ("NO_PROXY", "e"),
     ]);
-    assert_eq!(named(&proxies.https), one("HTTPS_PROXY", "b"));
-    assert_eq!(named(&proxies.http), one("http_proxy", "c"));
-    assert_eq!(named(&proxies.all), one("all_proxy", "d"));
-    assert_eq!(proxies.no_proxy.as_deref(), Some("e"));
+    assert_eq!(named(&proxies.https), one("https_proxy", ""));
+    assert_eq!(named(&proxies.http), one("http_proxy", ""));
+    assert_eq!(named(&proxies.all), one("all_proxy", ""));
+    assert_eq!(proxies.no_proxy.as_deref(), Some(""));
 }

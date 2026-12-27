@@ -158,8 +158,8 @@ fn a_refusal_before_the_end_of_a_request_is_told_as_itself() {
         assert_eq!(
             (failure.kind(), failure.to_string()),
             (
-                FailureKind::ServerRefused,
-                "the server refused the request with status 413. The server said: too big"
+                FailureKind::Protocol,
+                "the server could not do the request (status 413). The server said: too big"
                     .to_owned()
             ),
             "secure={secure} after={after}"

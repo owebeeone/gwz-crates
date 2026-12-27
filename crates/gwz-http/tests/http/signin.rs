@@ -229,28 +229,109 @@ fn the_user_and_password_of_the_address_come_first() {
     read_all(&mut *exchange).unwrap();
     assert_eq!(helper.calls(), 0);
     assert_eq!(authorizations(&server.seen.requests()), [false, true]);
+}
 
-    let wrong = with_user(&server, "u:wrong", "b");
-    for _ in 0..2 {
-        let failure = list(&connector, &wrong).unwrap_err();
-        assert_eq!(
-            failure.to_string(),
-            "the server refused the user name and password in the address. \
-             The server said: who are you"
-        );
-        let report = failure.report().unwrap();
-        assert!(matches!(
-            report.identity,
-            Some(IdentityKind::Password) | None
-        ));
-    }
-    assert_eq!(helper.calls(), 0);
+/// The sign-ins that `server` got, in their order.
+fn offered(server: &crate::far::Server) -> Vec<Option<String>> {
     let requests = server.seen.requests();
-    let tried = requests
-        .iter()
-        .filter(|request| request.line.contains(" /b/"));
-    let sent = tried.filter(|request| request.header("authorization").is_some());
-    assert_eq!(sent.count(), 1, "a refused password was offered again");
+    let shown = |request: &crate::far::Request| request.header("authorization").map(str::to_owned);
+    requests.iter().map(shown).collect()
+}
+
+/// How some servers take a token, and what Git sends for such an address.
+#[test]
+fn a_user_name_alone_is_sent_with_an_empty_password() {
+    for (case, userinfo) in [("alone", "TOKEN123"), ("colon", "TOKEN123:")] {
+        let server = serve(Mode::Plain, guarded(|_| Some("TOKEN123:".into())));
+        let wrong = Helper::gives(&format!("{case}-wrong"), "other", "wrong");
+        let none = Helper::new(&format!("{case}-none"), None);
+        for helper in [&wrong, &none] {
+            let connector = helper.plain();
+            let address = with_user(&server, userinfo, "a");
+            list(&connector, &address).unwrap();
+            let mut fetch = open(&connector, &address, Service::UploadPack).unwrap();
+            fetch.write(&context(), b"want").unwrap();
+            assert_eq!(read_all(&mut *fetch).unwrap(), b"got want");
+            for length in [4, 3 << 20] {
+                push(&connector, &address, &vec![7; length], 1 << 16).unwrap();
+            }
+            assert_eq!(helper.calls(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_helper_is_asked_once_after_what_the_address_holds_was_refused() {
+    let (good, none) = (Some(basic("me:pw1")), None);
+    for (case, userinfo) in [("name", "me"), ("empty", "me:"), ("stale", "me:stale")] {
+        let server = serve(Mode::Plain, guarded(|_| Some("me:pw1".into())));
+        let helper = Helper::new(case, Some("echo password=pw1"));
+        let connector = helper.plain();
+        let address = with_user(&server, userinfo, "a");
+        for _ in 0..2 {
+            list(&connector, &address).unwrap();
+        }
+        let password = userinfo
+            .split_once(':')
+            .map_or("", |(_, password)| password);
+        let own = Some(basic(&format!("me:{password}")));
+        assert_eq!(
+            offered(&server),
+            [none.clone(), own, good.clone(), good.clone()]
+        );
+        assert_eq!(helper.calls(), 1);
+        for length in [4, 3 << 20] {
+            push(&connector, &address, &vec![7; length], 1 << 16).unwrap();
+            let requests = server.seen.requests();
+            let sent = requests.iter().filter(|request| {
+                request.body.len() == length && request.header("authorization") == good.as_deref()
+            });
+            assert!(sent.count() >= 1);
+        }
+        let long = server.seen.requests();
+        let long = long.iter().filter(|request| request.body.len() == 3 << 20);
+        assert_eq!(long.count(), 1);
+    }
+}
+
+#[test]
+fn nothing_that_was_refused_is_offered_again() {
+    let helper = "the server refused the user name and password from the Git credential helper";
+    let no_helper = "and no Git credential helper is configured";
+    for (case, userinfo, does, sent, part) in [
+        ("both", "me:stale", Some("echo password=wrong"), 2, helper),
+        // The helper has the same one as the address.
+        ("same", "me:stale", Some("echo password=stale"), 1, helper),
+        ("only", "me:stale", None, 1, no_helper),
+        ("token", "TOKEN123", None, 1, no_helper),
+        (
+            "declined",
+            "TOKEN123",
+            Some("exit 0"),
+            1,
+            "without a password, and ",
+        ),
+    ] {
+        let server = serve(Mode::Plain, guarded(|_| Some("me:pw1".into())));
+        let helper = Helper::new(&format!("again-{case}"), does);
+        let connector = helper.plain();
+        let address = with_user(&server, userinfo, "a");
+        for _ in 0..2 {
+            let failure = list(&connector, &address).unwrap_err();
+            assert_eq!(failure.kind(), FailureKind::SignInRefused, "{failure}");
+            let text = failure.to_string();
+            assert!(
+                text.starts_with("the server refused the user name"),
+                "{text}"
+            );
+            assert!(text.contains(part), "{case}: {text}");
+            for secret in ["TOKEN123", "stale", "wrong"] {
+                assert!(!text.contains(secret), "{case}: {text}");
+            }
+        }
+        assert_eq!(offered(&server).iter().flatten().count(), sent, "{case}");
+        assert!(helper.calls() <= 1);
+    }
 }
 
 #[test]
