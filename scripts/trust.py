@@ -56,7 +56,8 @@ def main(argv: list[str]) -> int:
             call(API, {"github_config": {"crate": name, **config_wanted}})
             print(f"{name}: added")
         else:
-            print(f"{name}: missing ({len(there)} other)")
+            others = [{key: config.get(key) for key in WANTED} for config in there]
+            print(f"{name}: missing; there are {others}")
     return 0
 
 
