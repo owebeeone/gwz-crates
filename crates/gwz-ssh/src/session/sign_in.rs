@@ -20,7 +20,7 @@ use tokio::time::sleep;
 
 use super::{End, Server, Session, cause};
 use crate::known_hosts::KnownHosts;
-use crate::{Limits, PORT, Proved, Settings};
+use crate::{Limits, PORT, Settings};
 
 const SERVER_LATE: &str =
     "the server did not answer the sign-in in time; try again, or allow a longer SSH timeout";
@@ -74,11 +74,32 @@ struct Tried {
 
 /// How far the password of the address and the keys have led.
 enum Reached {
-    /// Signed in, with this key if it was one. Those that were refused before it, if it
-    /// was enough.
-    In(Option<(Identity, Option<Vec<Identity>>)>),
+    /// Signed in, with this key if it was one.
+    In(Option<Box<Taken>>),
     /// The server takes a password, and no key.
     Password(Tried),
+}
+
+/// The key that a server took, and those that it had refused before, if that one key was
+/// enough for it.
+type Taken = (Identity, Option<Vec<Identity>>);
+
+/// What an operation has found out about a key, so that it signs only once.
+pub(crate) struct Proved {
+    /// The name under which the pool keeps the connections that it may have signed in.
+    place: String,
+    key: Identity,
+    proof: Again,
+}
+
+/// Whether a key signs again.
+#[derive(Clone)]
+enum Again {
+    /// It does, and these would be offered before it now.
+    Signed(Vec<Identity>),
+    Not,
+    /// Nothing came in time.
+    Late,
 }
 
 /// Whether a server that goes on with `methods` takes a password and no key.
@@ -212,7 +233,8 @@ impl Session {
         let user = to.user.as_deref().unwrap_or_default();
         match self.with_proof(context, socket, user, proof, settings)? {
             Reached::In(None) => {}
-            Reached::In(Some((key, refused))) => {
+            Reached::In(Some(taken)) => {
+                let (key, refused) = *taken;
                 (self.key, self.refused) = (Some(key), refused);
             }
             Reached::Password(tried) => {
@@ -233,7 +255,7 @@ impl Session {
         to: &Key,
         proof: &Proof,
         settings: &Settings,
-        proved: &Mutex<Proved>,
+        proved: &Mutex<Vec<Proved>>,
     ) -> Result<bool, Failure> {
         let known = KnownHosts::of(settings, to);
         let (Some(key), Some(refused)) = (&self.key, &self.refused) else {
@@ -244,25 +266,65 @@ impl Session {
         }
         // While one connection's key signs, the others wait: a person may have to touch it.
         let mut proved = proved.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut known = proved.iter();
-        if let Some((_, _, good)) =
-            known.find(|(place, one, _)| *place == to.identity && one == key)
-        {
-            return Ok(*good);
+        let mut before = proved.iter();
+        let before = before.find(|one| one.place == to.identity && one.key == *key);
+        let proof = match before {
+            Some(before) => before.proof.clone(),
+            None => {
+                let signed = self.signs_again(context, key, refused, proof, settings)?;
+                let Some(proof) = signed else {
+                    return Ok(false);
+                };
+                proved.push(Proved {
+                    place: to.identity.clone(),
+                    key: key.clone(),
+                    proof: proof.clone(),
+                });
+                proof
+            }
+        };
+        match proof {
+            // What one server has refused says nothing about another.
+            Again::Signed(before) => Ok(before.iter().all(|one| refused.contains(one))),
+            Again::Not => Ok(false),
+            Again::Late => Err(Failure::new(FailureKind::TimedOut, AGENT_LATE)),
         }
+    }
+
+    /// Has `key` sign. `None` if another would be offered before it now that is not among
+    /// those `refused`: then nothing signs, and nothing is known about the key.
+    fn signs_again(
+        &self,
+        context: &CallContext,
+        key: &Identity,
+        refused: &[Identity],
+        proof: &Proof,
+        settings: &Settings,
+    ) -> Result<Option<Again>, Failure> {
         let stall = Stall::new(Some(self.limits.agent), AGENT_LATE);
-        let good = self.engine.run(context, &stall, async {
+        let signed = self.engine.run(context, &stall, async {
             let found = Identities::find(proof.chosen.as_ref(), &settings.agent).await;
             let Ok(mut found) = found else {
-                return false;
+                return Some(Again::Not);
             };
-            let mut before = found.offers().iter().take_while(|one| *one != key);
-            before.all(|one| refused.contains(one))
-                && found.offers().contains(key)
-                && found.prove(key).await.is_ok()
-        })?;
-        proved.push((to.identity.clone(), key.clone(), good));
-        Ok(good)
+            let Some(place) = found.offers().iter().position(|one| one == key) else {
+                return Some(Again::Not);
+            };
+            let before = found.offers()[..place].to_vec();
+            if !before.iter().all(|one| refused.contains(one)) {
+                return None;
+            }
+            Some(match found.prove(key).await {
+                Ok(()) => Again::Signed(before),
+                Err(_) => Again::Not,
+            })
+        });
+        match signed {
+            Err(failure) if failure.kind() == FailureKind::TimedOut && context.check().is_ok() => {
+                Ok(Some(Again::Late))
+            }
+            signed => signed,
+        }
     }
 
     fn with_proof(
@@ -338,7 +400,7 @@ impl Session {
                 match answer {
                     Ok(AuthResult::Success) => {
                         let refused = tried.half.is_none().then(|| offers[..number].to_vec());
-                        return Ok(Reached::In(Some((offer.clone(), refused))));
+                        return Ok(Reached::In(Some(Box::new((offer.clone(), refused)))));
                     }
                     Ok(AuthResult::Failure {
                         partial_success: true,

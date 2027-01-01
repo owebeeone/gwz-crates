@@ -22,7 +22,7 @@ use crate::known_hosts::KnownHosts;
 use crate::reach::reach;
 use crate::{Limits, command};
 
-pub(crate) use sign_in::Proof;
+pub(crate) use sign_in::{Proof, Proved};
 
 /// What 1.0.22 offers too and the library does not by default. The first that the
 /// server has is used, so these come last. Neither has anything with SHA-1. 1.0.22 also

@@ -391,6 +391,89 @@ fn a_connection_is_used_again_only_by_the_key_that_would_sign_in_now() {
     }
 }
 
+/// The same with two servers, whichever is reached first: what one has refused says nothing
+/// about the other, though the key signs for both at once.
+#[test]
+fn what_one_server_refused_says_nothing_about_another() {
+    for both in [true, false] {
+        let far = good(&format!("servers-{both}"));
+        let [one, other] = [vec![1], vec![1, 7]].map(|takes| {
+            far.serve(move || Conduct {
+                takes: Some(takes.clone()),
+                ..Conduct::new(At::Never, Act::Hang)
+            })
+        });
+        let hold = |keys: &[u8]| {
+            let keys = keys.iter().map(|number| stand_in::key(*number).into());
+            *far.agent.held.lock().unwrap() = keys.collect();
+        };
+        // With room for both: they have the same host.
+        let whole = |connector: &Ssh, port| {
+            let mut exchange = begin(connector, port, Service::UploadPackList, 4);
+            list(&mut *exchange);
+            exchange.write(&context(), b"0000").unwrap();
+            exchange.finish(&context()).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            exchange.report().reused
+        };
+        let first = far.connector();
+        hold(&[1]);
+        whole(&first, other);
+        hold(&[7, 1]);
+        whole(&first, one);
+        let next = first.for_operation();
+        if both {
+            assert!(whole(&next, one));
+        }
+        // Key 7 would sign in there now.
+        assert!(!whole(&next, other));
+        // That said nothing about key 1, which the first server alone had taken.
+        assert!(whole(&next, one));
+    }
+}
+
+/// An agent that says nothing is waited for once, however many connections there are.
+#[test]
+fn a_silent_agent_costs_a_later_operation_one_wait() {
+    const WAIT: Duration = Duration::from_millis(500);
+    let far = good("speaks");
+    let silent = Far::new("says-nothing", Mood::SilentWhenAskedToSign, |_, _| {
+        Vec::new()
+    });
+    let port = far.stops(At::Never, Act::Hang);
+    let first = Ssh::new(Settings {
+        limits: Limits {
+            silence: None,
+            agent: WAIT,
+            ..Limits::default()
+        },
+        ..far.settings()
+    });
+    let mut all: Vec<_> = (0..4)
+        .map(|_| begin(&first, port, Service::UploadPackList, 4))
+        .collect();
+    for exchange in &mut all {
+        list(&mut **exchange);
+        exchange.write(&context(), b"0000").unwrap();
+        exchange.finish(&context()).unwrap();
+    }
+    drop(all);
+    thread::sleep(Duration::from_millis(100));
+    std::fs::rename(&silent.agent.place, &far.agent.place).unwrap();
+    let next = first.for_operation();
+    let started = Instant::now();
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let failure = crate::far::fails(&next, &address(port, "/r"));
+                assert_eq!(failure.kind(), FailureKind::TimedOut, "{failure}");
+            });
+        }
+    });
+    let spent = started.elapsed();
+    assert!(spent >= WAIT && spent < WAIT * 2, "{spent:?}");
+}
+
 /// L9a: what the user has taken away meanwhile counts, and the failure says what it is.
 #[test]
 fn a_key_or_a_server_that_is_not_there_any_more_ends_the_reuse() {

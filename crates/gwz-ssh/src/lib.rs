@@ -52,13 +52,13 @@ use gwz_connect::{
     CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
 };
 pub use gwz_credentials::AgentPlace;
-use gwz_credentials::{Identity, KeyFile};
+use gwz_credentials::KeyFile;
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Pool, Rules, SystemClock};
 
 use conversation::Conversation;
 use dial::Dial;
-use session::Proof;
+use session::{Proof, Proved};
 
 /// The user name for an address that has none, as for every release so far.
 const USER: &str = "git";
@@ -137,12 +137,9 @@ pub struct Ssh {
     /// The number of the operation that this is for, and how many there were.
     operation: u64,
     operations: Arc<AtomicU64>,
-    proved: Arc<Mutex<Proved>>,
+    /// The keys that have signed again for this operation, or have not.
+    proved: Arc<Mutex<Vec<Proved>>>,
 }
-
-/// Whether a key has signed again for an operation: its name in the pool, the key, and
-/// whether it has.
-type Proved = Vec<(String, Identity, bool)>;
 
 /// Without the salt: with it, a weak password could be guessed from a [`Key`].
 impl fmt::Debug for Ssh {
