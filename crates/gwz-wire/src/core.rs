@@ -54,7 +54,7 @@ struct Link {
     exchanges: Mutex<Exchanges>,
 }
 
-fn gone() -> Failure {
+fn lost() -> Failure {
     let text = "the process of gwz that reaches remotes has ended";
     Failure::new(FailureKind::ConnectionLost, text)
 }
@@ -67,10 +67,14 @@ fn odd() -> Failure {
 /// Tells the client who we are and takes its call. `version` is that of `gwz`, and has to
 /// be the client's as well. `input` and `output` are read and written on threads of their
 /// own from here on; a read that never returns keeps its thread until the process ends.
+///
+/// `gone` is called once the client has ended its side, which it also does after the
+/// answer. The call is then cancelled, but may be at work where nothing looks at that.
 pub fn accept(
     mut input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     version: &str,
+    gone: impl FnOnce() + Send + 'static,
 ) -> Result<(Core, Call), Failure> {
     let link = Arc::new(Link::default());
     let writing = Arc::clone(&link);
@@ -85,7 +89,7 @@ pub fn accept(
             method,
             request,
         })) => Ok((shapes, method, request)),
-        _ => Err(gone()),
+        _ => Err(lost()),
     });
     let (shapes, method, request) = match ready {
         Ok(ready) => ready,
@@ -98,20 +102,22 @@ pub fn accept(
     };
     let cancel = Cancel::new();
     let (reading, ended) = (Arc::clone(&link), cancel.clone());
+    // Its callbacks may take a while, and replies are still to be read.
+    let end = move || {
+        let ended = ended.clone();
+        thread::spawn(move || ended.cancel());
+    };
     thread::spawn(move || {
         while let Ok(Some(message)) = Message::read(&mut input) {
             match message {
-                // Its callbacks may take a while, and replies are still to be read.
-                Message::Cancel => {
-                    let ended = ended.clone();
-                    thread::spawn(move || ended.cancel());
-                }
+                Message::Cancel => end(),
                 Message::Reply(id, reply) => reading.give(id, reply),
                 _ => break,
             }
         }
         reading.lose();
-        ended.cancel();
+        end();
+        gone();
     });
     let core = Core {
         link,
@@ -207,7 +213,7 @@ impl Link {
         let (sender, receiver) = channel();
         let mut exchanges = self.lock();
         if exchanges.gone {
-            return Err(gone());
+            return Err(lost());
         }
         let id = exchanges.next;
         // Four thousand million exchanges are not reached in one call.
@@ -264,6 +270,7 @@ impl Connector for Remote {
                 words,
                 unread: Vec::new(),
                 taken: 0,
+                known: false,
                 report: Report::default(),
                 over: None,
             };
@@ -295,6 +302,8 @@ struct Ours {
     /// What the client read beyond what was asked for here, from `taken` on.
     unread: Vec<u8>,
     taken: usize,
+    /// Whether the client was asked for it.
+    known: bool,
     report: Report,
     over: Option<FailureKind>,
 }
@@ -307,6 +316,7 @@ impl Ours {
         let _guard = context.cancel().on_cancel(move || {
             let _ = woken.send(Word::Woken);
         });
+        self.known = true;
         self.link.outbox.send(&Message::Ask(self.id, ask));
         let word = match context.remaining() {
             Some(left) => self.words.recv_timeout(left),
@@ -317,7 +327,7 @@ impl Ours {
         };
         match word {
             Ok(Word::Reply(reply)) => reply,
-            Ok(Word::Gone) => Err(gone()),
+            Ok(Word::Gone) => Err(lost()),
             _ => Err(context.check().err().unwrap_or_else(odd)),
         }
     }
@@ -339,7 +349,10 @@ impl Ours {
     fn end(&mut self, kind: FailureKind) {
         if self.over.replace(kind).is_none() {
             self.link.lock().open.remove(&self.id);
-            self.link.outbox.send(&Message::Ask(self.id, Ask::Drop));
+            if self.known {
+                self.link.outbox.take_back(self.id);
+                self.link.outbox.send(&Message::Ask(self.id, Ask::Drop));
+            }
         }
     }
 }

@@ -51,13 +51,13 @@ pub fn serve(
     let _guard = context
         .cancel()
         .on_cancel(move || telling.send(&Message::Cancel));
-    let mut exchanges = HashMap::new();
+    let mut exchanges = Exchanges::default();
     loop {
         match Message::read(&mut input) {
             Ok(Some(Message::Event(bytes))) => event(&bytes),
             Ok(Some(Message::Answer(answer))) => return Ok(answer),
             Ok(Some(Message::Ask(id, ask))) => {
-                let held = take(&mut exchanges, id, ask, connector, &outbox);
+                let held = exchanges.take(id, ask, connector, &outbox);
                 held.ok_or_else(misbehaves)?;
             }
             Ok(None) => return Err(ended()),
@@ -96,6 +96,13 @@ fn shapes(connector: &dyn Connector) -> Shapes {
     })
 }
 
+#[derive(Default)]
+struct Exchanges {
+    held: HashMap<u32, Held>,
+    /// Each thread of an exchange has one, also when the core has dropped the exchange.
+    threads: Arc<()>,
+}
+
 /// An exchange, or one that is being opened, on a thread of its own. Dropping this ends it.
 struct Held {
     cancel: Cancel,
@@ -108,35 +115,46 @@ impl Drop for Held {
     }
 }
 
-/// Passes on what the core asks, or gives `None` if it may not ask that.
-fn take(
-    exchanges: &mut HashMap<u32, Held>,
-    id: u32,
-    ask: Ask,
-    connector: &Arc<dyn Connector>,
-    outbox: &Arc<Outbox>,
-) -> Option<()> {
-    match ask {
-        Ask::Drop => exchanges.remove(&id).map(drop),
-        Ask::Open { .. } => {
-            if exchanges.len() >= MOST_EXCHANGES || exchanges.contains_key(&id) {
-                return None;
+impl Exchanges {
+    /// Passes on what the core asks, or gives `None` if it may not ask that.
+    fn take(
+        &mut self,
+        id: u32,
+        ask: Ask,
+        connector: &Arc<dyn Connector>,
+        outbox: &Arc<Outbox>,
+    ) -> Option<()> {
+        match ask {
+            Ask::Drop => {
+                // Cancelled first, so that no reply is added after this.
+                drop(self.held.remove(&id)?);
+                outbox.take_back(id);
+                Some(())
             }
-            // One ask may wait while the thread is about to take the next one.
-            let (asks, asked) = sync_channel(1);
-            let cancel = Cancel::new();
-            let exchange = Theirs {
-                id,
-                connector: Arc::clone(connector),
-                context: CallContext::new(cancel.clone(), None),
-                outbox: Arc::clone(outbox),
-            };
-            thread::spawn(move || exchange.run(&asked));
-            asks.try_send(ask).ok()?;
-            exchanges.insert(id, Held { cancel, asks });
-            Some(())
+            Ask::Open { .. } => {
+                if Arc::strong_count(&self.threads) > MOST_EXCHANGES || self.held.contains_key(&id)
+                {
+                    return None;
+                }
+                // One ask may wait while the thread is about to take the next one.
+                let (asks, asked) = sync_channel(1);
+                let cancel = Cancel::new();
+                let exchange = Theirs {
+                    id,
+                    connector: Arc::clone(connector),
+                    context: CallContext::new(cancel.clone(), None),
+                    outbox: Arc::clone(outbox),
+                    _thread: Arc::clone(&self.threads),
+                };
+                thread::spawn(move || exchange.run(&asked));
+                asks.try_send(ask).ok()?;
+                self.held.insert(id, Held { cancel, asks });
+                Some(())
+            }
+            // A core asks again only when it has read the reply, which so waits no more.
+            _ if outbox.has(id) => None,
+            ask => self.held.get(&id)?.asks.try_send(ask).ok(),
         }
-        ask => exchanges.get(&id)?.asks.try_send(ask).ok(),
     }
 }
 
@@ -146,9 +164,15 @@ struct Theirs {
     connector: Arc<dyn Connector>,
     context: CallContext,
     outbox: Arc<Outbox>,
+    _thread: Arc<()>,
 }
 
 impl Theirs {
+    fn reply(&self, reply: Result<Done, Failure>) {
+        let reply = Message::Reply(self.id, reply);
+        self.outbox.send_unless(self.context.cancel(), &reply);
+    }
+
     fn run(self, asked: &Receiver<Ask>) {
         let mut exchange: Option<Box<dyn Exchange>> = None;
         // It ends when the core has dropped the exchange.
@@ -157,7 +181,7 @@ impl Theirs {
             let mut unanswered = Unanswered(Some(&self));
             let reply = self.act(&mut exchange, ask);
             unanswered.0 = None;
-            self.outbox.send(&Message::Reply(self.id, reply));
+            self.reply(reply);
         }
     }
 
@@ -197,10 +221,9 @@ struct Unanswered<'a>(Option<&'a Theirs>);
 
 impl Drop for Unanswered<'_> {
     fn drop(&mut self) {
-        if let Some(Theirs { id, outbox, .. }) = self.0 {
+        if let Some(theirs) = self.0 {
             let text = "what reaches remotes in gwz has failed";
-            let failure = Failure::new(FailureKind::Protocol, text);
-            outbox.send(&Message::Reply(*id, Err(failure)));
+            theirs.reply(Err(Failure::new(FailureKind::Protocol, text)));
         }
     }
 }

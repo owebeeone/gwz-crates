@@ -3,8 +3,9 @@
 # skips what is there, and refuses a crate that changed without a new version.
 #
 # It signs in as the trusted publisher of each crate (this repository, publish.yml, environment
-# crates-io), which crates.io accepts only for a name it has. A new crate needs both first, by hand.
-# A CARGO_REGISTRY_TOKEN secret in the environment, if there is one, is used only if that fails.
+# crates-io), which crates.io accepts only for a name it has. With `new_crate` ticked it uses the
+# secret CARGO_REGISTRY_TOKEN of the environment instead, which has to be there. Afterwards the new
+# crate needs its trusted publisher, set by hand. That secret is also used if the sign-in fails.
 name: Publish
 
 on:
@@ -15,6 +16,11 @@ on:
         required: true
         type: boolean
         default: true
+      new_crate:
+        description: A crate is not on crates.io yet (uses the secret token)
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,6 +82,7 @@ jobs:
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - name: Authenticate to crates.io by Trusted Publishing
         id: auth
+        if: ${{ !inputs.new_crate }}
         continue-on-error: true
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish

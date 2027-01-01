@@ -105,6 +105,14 @@ impl Message {
         )
     }
 
+    /// The exchange that may take this back while it waits: what it is about is then over.
+    pub(crate) fn can_be_taken_back(&self) -> Option<u32> {
+        match self {
+            Self::Ask(id, Ask::Write(_)) | Self::Reply(id, _) => Some(*id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Writer(vec![0; 4]);
         match self {
@@ -183,11 +191,12 @@ impl Message {
 
     /// The next message, or `None` at the end of the stream.
     pub(crate) fn read(input: &mut impl Read) -> io::Result<Option<Self>> {
-        let mut head = [0; 9];
-        if input.read(&mut head[..1])? == 0 {
+        // A signal may interrupt a plain read.
+        let mut head = Vec::new();
+        if input.by_ref().take(9).read_to_end(&mut head)? == 0 {
             return Ok(None);
         }
-        input.read_exact(&mut head[1..])?;
+        let head = <[u8; 9]>::try_from(head).map_err(|_| io::ErrorKind::UnexpectedEof)?;
         let [a, b, c, d, kind, id @ ..] = head;
         let length = u32::from_le_bytes([a, b, c, d]) as usize;
         // Fields beside the data of an exchange are far shorter than a piece.

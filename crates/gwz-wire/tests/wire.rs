@@ -6,7 +6,9 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Cancel, Choice, Connector, Failure, FailureKind, Service, Shape};
+use gwz_connect::{
+    CallContext, Cancel, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
+};
 use gwz_connect_testkit::{Fake, Step, contract, far_end};
 use gwz_git_url::{Address, Platform, parse};
 use gwz_wire::{Call, Core, PIECE, accept, serve};
@@ -49,7 +51,7 @@ fn run(
     let mut events = Vec::new();
     let answer = thread::scope(|scope| {
         scope.spawn(move || {
-            let (ready, call) = accept(theirs.0, theirs.1, "1").expect("a call");
+            let (ready, call) = accept(theirs.0, theirs.1, "1", || ()).expect("a call");
             core(ready, call);
         });
         let mut event = |bytes: &[u8]| events.push(bytes.to_vec());
@@ -112,7 +114,7 @@ fn the_core_knows_what_the_client_serves() {
             _: &Address,
             _: Service,
             _: &Choice,
-        ) -> Result<Box<dyn gwz_connect::Exchange>, Failure> {
+        ) -> Result<Box<dyn Exchange>, Failure> {
             Err(Failure::new(FailureKind::BadSetting, "no").with_server_words(b"words"))
         }
     }
@@ -153,7 +155,11 @@ fn the_core_knows_what_the_client_serves() {
 #[test]
 fn two_versions_do_not_work_together() {
     let (theirs, ours) = pipes();
-    let core = thread::spawn(move || accept(theirs.0, theirs.1, "1.2").err().expect("refused"));
+    let core = thread::spawn(move || {
+        accept(theirs.0, theirs.1, "1.2", || ())
+            .err()
+            .expect("refused")
+    });
     let answer = serve(
         &forever(),
         ours.0,
@@ -192,46 +198,48 @@ fn what_is_no_core_is_told_from_one() {
     }
 }
 
-/// While data moves in every direction, a cancel arrives at once, and the core still answers.
+/// While data moves in every direction, a cancel arrives at once, and the core still
+/// answers. Half of the exchanges read, and half write.
 #[test]
 fn a_cancel_arrives_under_load() {
-    const BUSY: usize = 24;
-    let endless = |_: &Address, _: Service| {
-        let mut steps = vec![Step::Open];
-        steps.extend((0..40_000).map(|_| Step::Reply(Box::new(|_| vec![1; PIECE]))));
-        steps
-    };
-    let connector: Arc<dyn Connector> = Arc::new(Fake::new(Shape::Conversation, endless));
+    for busy in [1, 2, 8, 24] {
+        for _ in 0..8 {
+            cancel_under_load(busy);
+        }
+    }
+}
+
+fn cancel_under_load(busy: usize) {
     let (context, moved) = (forever(), Arc::new(AtomicUsize::new(0)));
     let (cancel, counted) = (context.cancel().clone(), Arc::clone(&moved));
     let asked = Arc::new(Mutex::new(None));
     let noted = Arc::clone(&asked);
     thread::spawn(move || {
-        while counted.load(Ordering::SeqCst) < 50 * BUSY {
+        while counted.load(Ordering::SeqCst) < 50 * busy {
             thread::sleep(Duration::from_millis(1));
         }
         *noted.lock().unwrap() = Some(Instant::now());
         cancel.cancel();
     });
-    let (answer, _) = run(&context, &connector, |core, _| {
-        let (connector, context) = (
-            core.connector(),
-            CallContext::new(core.cancel().clone(), None),
-        );
-        let all_open = Barrier::new(BUSY);
+    let (answer, _) = run(&context, &(Arc::new(Easy) as _), |core, _| {
+        let connector = core.connector();
+        let context = CallContext::new(core.cancel().clone(), None);
+        let all_open = Barrier::new(busy);
         thread::scope(|scope| {
-            for _ in 0..BUSY {
-                scope.spawn(|| {
-                    let service = Service::UploadPackList;
-                    let choice = Choice::default();
-                    let mut exchange = connector
-                        .open(&context, &address("x"), service, &choice)
-                        .expect("an exchange");
+            for number in 0..busy {
+                let (connector, context, all_open) = (&connector, &context, &all_open);
+                let moved = &moved;
+                scope.spawn(move || {
+                    let mut exchange = open(&**connector, context).expect("an exchange");
                     all_open.wait();
                     let mut buffer = vec![0; PIECE];
+                    let mut next = || match number % 2 {
+                        0 => exchange.write(context, &buffer),
+                        _ => exchange.read(context, &mut buffer).map(drop),
+                    };
                     let failure = loop {
-                        match exchange.read(&context, &mut buffer) {
-                            Ok(_) => moved.fetch_add(1, Ordering::SeqCst),
+                        match next() {
+                            Ok(()) => moved.fetch_add(1, Ordering::SeqCst),
                             Err(failure) => break failure,
                         };
                     };
@@ -241,9 +249,170 @@ fn a_cancel_arrives_under_load() {
         });
         core.answer(b"stopped");
     });
-    assert_eq!(answer.unwrap(), b"stopped");
+    assert_eq!(answer.expect("an answer"), b"stopped", "{busy} at once");
     let took = asked.lock().unwrap().expect("it was cancelled").elapsed();
     assert!(took < Duration::from_secs(1), "it took {took:?}");
+}
+
+/// Serves everything at once.
+struct Easy;
+
+impl Connector for Easy {
+    fn shape(&self, _: &Address) -> Option<Shape> {
+        Some(Shape::Conversation)
+    }
+
+    fn open(
+        &self,
+        _: &CallContext,
+        _: &Address,
+        _: Service,
+        _: &Choice,
+    ) -> Result<Box<dyn Exchange>, Failure> {
+        Ok(Box::new(Easy))
+    }
+}
+
+impl Exchange for Easy {
+    fn read(&mut self, _: &CallContext, buffer: &mut [u8]) -> Result<usize, Failure> {
+        buffer.fill(1);
+        Ok(buffer.len())
+    }
+
+    fn write(&mut self, context: &CallContext, _: &[u8]) -> Result<(), Failure> {
+        context.check()
+    }
+
+    fn finish(&mut self, context: &CallContext) -> Result<(), Failure> {
+        context.check()
+    }
+
+    fn report(&self) -> Report {
+        Report::default()
+    }
+}
+
+fn open(connector: &dyn Connector, context: &CallContext) -> Result<Box<dyn Exchange>, Failure> {
+    let service = Service::UploadPackList;
+    connector.open(context, &address("x"), service, &Choice::default())
+}
+
+/// A call about an exchange may end before the client was asked for that, or after.
+#[test]
+fn an_exchange_that_was_not_asked_for_is_not_given_up_either() {
+    let (answer, _) = run(&forever(), &(Arc::new(Easy) as _), |core, _| {
+        let connector = core.connector();
+        for left in 0..40_000 {
+            let end = Instant::now() + Duration::from_nanos(left % 2000);
+            let _ = open(&*connector, &CallContext::new(Cancel::new(), Some(end)));
+        }
+        core.answer(b"ok");
+    });
+    assert_eq!(answer.expect("an answer"), b"ok");
+    for _ in 0..50 {
+        let context = forever();
+        let cancel = context.cancel().clone();
+        let (answer, _) = run(&context, &(Arc::new(Easy) as _), |core, _| {
+            let connector = core.connector();
+            let context = CallContext::new(core.cancel().clone(), None);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(5));
+                cancel.cancel();
+            });
+            thread::scope(|scope| {
+                for _ in 0..16 {
+                    scope.spawn(|| while open(&*connector, &context).is_ok() {});
+                }
+            });
+            core.answer(b"stopped");
+        });
+        assert_eq!(answer.expect("an answer"), b"stopped");
+    }
+}
+
+fn frame(kind: u8, id: u32, body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(body.len() + 5).unwrap();
+    [&length.to_le_bytes()[..], &[kind], &id.to_le_bytes(), body].concat()
+}
+
+/// A core that asks on and on and reads no reply cannot fill the client's memory.
+#[test]
+fn a_core_that_does_not_read_is_given_up() {
+    let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
+    let hello = [b"gwz-wire", &1_u64.to_le_bytes()[..], &text("1")].concat();
+    let ask = [&text("https://host/x")[..], &[1, 0], &[0; 8], &[0, 0]].concat();
+    let (reads, both) = (
+        |_| frame(6, 0, &[]),
+        |id| [frame(5, id, &ask), frame(9, id, &[])].concat(),
+    );
+    let reading: (&str, &dyn Fn(u32) -> Vec<u8>) = ("reads", &reads);
+    for (what, next) in [reading, ("exchanges", &both)] {
+        let ((_unread, mut out), ours) = pipes();
+        let client = thread::spawn(move || {
+            let connector = Arc::new(Easy) as _;
+            serve(
+                &forever(),
+                ours.0,
+                ours.1,
+                "1",
+                &connector,
+                call(""),
+                &mut |_| (),
+            )
+        });
+        out.write_all(&frame(0, 0, &hello)).unwrap();
+        if what == "reads" {
+            out.write_all(&frame(5, 0, &ask)).unwrap();
+        }
+        // So many that the replies to all would not fit in the pipe.
+        let written = (1..=20_000).take_while(|id| {
+            if what == "reads" {
+                thread::sleep(Duration::from_millis(2));
+            }
+            out.write_all(&next(*id)).is_ok()
+        });
+        let written = written.count();
+        drop(out);
+        let told = client
+            .join()
+            .unwrap()
+            .err()
+            .map(|failure| failure.to_string());
+        println!("{what}: {written}, {told:?}");
+        match what {
+            "reads" => {
+                assert!(written < 100, "{written}");
+                assert!(told.unwrap().contains("keep to the rules"));
+            }
+            _ => assert!(told.unwrap().contains("before it gave an answer")),
+        }
+    }
+}
+
+/// A signal may interrupt a read, which is then to be tried again.
+#[test]
+fn a_read_that_is_interrupted_goes_on() {
+    struct Interrupted<R>(R, bool);
+    impl<R: Read> Read for Interrupted<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = !self.1;
+            match self.1 {
+                true => Err(std::io::ErrorKind::Interrupted.into()),
+                false => self.0.read(buffer),
+            }
+        }
+    }
+    let (theirs, ours) = pipes();
+    let core = thread::spawn(move || {
+        let input = Interrupted(theirs.0, false);
+        let (core, call) = accept(input, theirs.1, "1", || ()).expect("a call");
+        core.answer(&call.request);
+    });
+    let (input, connector) = (Interrupted(ours.0, false), Arc::new(Easy) as _);
+    let (call, none) = (call("a request"), &mut |_: &[u8]| ());
+    let answer = serve(&forever(), input, ours.1, "1", &connector, call, none);
+    assert_eq!(answer.expect("an answer"), b"a request");
+    core.join().unwrap();
 }
 
 /// A client that is gone cancels the core, and ends what it waits for.
@@ -264,7 +433,7 @@ fn a_core_notices_that_its_client_is_gone() {
             &mut |_| (),
         );
     });
-    let core = thread::spawn(move || accept(theirs.0, theirs.1, "1").expect("a call").0);
+    let core = thread::spawn(move || accept(theirs.0, theirs.1, "1", || ()).expect("a call").0);
     let mut first = [0; 4096];
     while !core.is_finished() {
         let count = heard.read(&mut first).unwrap();

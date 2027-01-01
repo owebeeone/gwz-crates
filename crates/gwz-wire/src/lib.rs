@@ -15,7 +15,10 @@
 //!
 //! An exchange has one call at a time under way, and no message of one holds more than
 //! [`PIECE`]. So what waits in memory is bounded by the number of exchanges, and the core
-//! may have at most [`MOST_EXCHANGES`] at once. Messages without data go first.
+//! may have at most [`MOST_EXCHANGES`] at once, with those that it dropped and that have not
+//! ended yet. A core that asks again without reading the last reply breaks the rules.
+//! Messages without data go first, but for the last one of an exchange: what still waits
+//! of that is taken back.
 //!
 //! # How it ends
 //!
