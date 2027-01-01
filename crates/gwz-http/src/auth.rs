@@ -90,7 +90,7 @@ impl Token {
         parts.chain([header]).any(|part| holds(text, part))
     }
 
-    fn refusal(&self) -> Failure {
+    pub(crate) fn refusal(&self) -> Failure {
         Failure::new(FailureKind::SignInRefused, self.refused())
     }
 
@@ -103,10 +103,7 @@ impl Token {
                 "the server refused the user name in the address without a password".to_owned()
             }
             IdentityKind::Session => {
-                "the server refused the account that you are signed in to Windows with; if it takes \
-                 a password too, put your user name in the address, as in https://NAME@HOST/, \
-                 and the Git credential helper is asked for it"
-                    .to_owned()
+                "the server refused the account that you are signed in to Windows with".to_owned()
             }
             _ => HelperError::Refused.to_string(),
         }
@@ -285,8 +282,8 @@ impl SignIns {
     }
 
     /// What to send to a server that has refused a request: that of the address, and once
-    /// this is refused, what the helpers answer for `address`. Git does the same for a user
-    /// name alone, but asks no helper after a password of the address.
+    /// this is refused, or without one, what the helpers answer for `address`. Git does the
+    /// same for a user name alone, but asks no helper after a password of the address.
     ///
     /// `caller` is the caller's own context, which a helper runs under; `bounded` ends
     /// the wait also when the sign-in as a whole has taken too long.
@@ -298,40 +295,38 @@ impl SignIns {
         address: &str,
         own: Option<&Arc<Token>>,
     ) -> Result<Arc<Token>, Failure> {
-        let before = |own: &&Arc<Token>| {
+        let before = |token: &Arc<Token>| {
             let kept = self.kept();
-            kept.get(scope).is_some_and(|kept| kept.has_refused(own))
+            kept.get(scope).is_some_and(|kept| kept.has_refused(token))
         };
-        match (own, own.filter(before)) {
-            (Some(own), None) => Ok(Arc::clone(own)),
-            (_, refused) => {
-                let token = self.ask(caller, bounded, scope, address, refused)?;
-                self.not_refused(scope, Arc::new(token))
-            }
+        if let Some(own) = own.filter(|own| !before(own)) {
+            return Ok(Arc::clone(own));
+        }
+        let refused = own.cloned().or_else(|| self.refused_session(scope));
+        let token = self.ask(caller, bounded, scope, address, refused.as_deref())?;
+        let token = Arc::new(token);
+        match before(&token) {
+            true => Err(token.refusal()),
+            false => Ok(token),
         }
     }
 
-    /// `token`, unless the server has refused it before.
-    pub(crate) fn not_refused(
-        &self,
-        scope: &Scope,
-        token: Arc<Token>,
-    ) -> Result<Arc<Token>, Failure> {
-        match self.kept().get(scope) {
-            Some(kept) if kept.has_refused(&token) => Err(token.refusal()),
-            _ => Ok(token),
-        }
+    /// The Windows session, if the server has refused it.
+    pub(crate) fn refused_session(&self, scope: &Scope) -> Option<Arc<Token>> {
+        let kept = self.kept();
+        let mut refused = kept.get(scope)?.refused.iter();
+        refused.find(|token| token.session.is_some()).cloned()
     }
 
     /// Asks on a thread of its own: ending a helper can take longer than a cancel may.
-    /// `refused` is the sign-in of the address, if the server has refused it.
+    /// `refused` is the sign-in that the server has refused before, for the text.
     fn ask(
         &self,
         caller: &CallContext,
         bounded: &CallContext,
         scope: &Scope,
         address: &str,
-        refused: Option<&Arc<Token>>,
+        refused: Option<&Token>,
     ) -> Result<Token, Failure> {
         let mut git = Program::new(&self.git.program);
         for (name, value) in &self.git.environment {
@@ -363,7 +358,7 @@ impl SignIns {
                 };
                 let text = match (&*error, refused) {
                     (HelperError::Refused, _) => error.to_string(),
-                    (_, Some(own)) => format!("{}, and {error}", own.refused()),
+                    (_, Some(before)) => format!("{}, and {error}", before.refused()),
                     _ => format!("the server asks for a user name and password, but {error}"),
                 };
                 Err(Failure::new(kind, text))

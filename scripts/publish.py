@@ -30,7 +30,7 @@ DOWNLOADS = "https://static.crates.io/crates"
 TOO_MANY = "too many new crates"
 WAIT_SECONDS = 620
 # What cargo writes, each version of it in its way, and what no build reads.
-NOT_SOURCE = {".cargo_vcs_info.json", "Cargo.lock", "Cargo.toml", "README.md"}
+NOT_SOURCE = {".cargo_vcs_info.json", "Cargo.lock", "Cargo.toml", "LICENSE", "README.md"}
 
 
 def cargo(*args: str) -> tuple[int, str]:

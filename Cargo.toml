@@ -10,7 +10,7 @@ license = "GPL-2.0-or-later"
 repository = "https://github.com/owebeeone/gwz-crates"
 readme = "README.md"
 # What crates.io gets. The tests stay here: they hold throw-away keys.
-include = ["/src/**"]
+include = ["/src/**", "/LICENSE"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

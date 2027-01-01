@@ -15,6 +15,10 @@ cfg-if = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials"] }
 
+# What it holds is there only on Windows.
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
+
 # As the workspace, but the Windows module may allow unsafe code, each with its reason.
 [lints.rust]
 unsafe_code = "deny"

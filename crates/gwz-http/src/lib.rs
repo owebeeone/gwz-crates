@@ -7,7 +7,8 @@
 //!
 //! Nothing is offered before the server asks. The user and password of the address come
 //! first, for Basic, or its user alone with an empty password, which is how some servers
-//! take a token. Without them, on Windows, the session of the user (below). Else, or if
+//! take a token, if the [`SignInRules`] say so ([`Http::ruled_by`]).
+//! Without them, on Windows, the session of the user (below). Else, or if
 //! what the address holds is refused, the user's credential helpers are asked, once for
 //! an address and for reading or writing. What a
 //! server has taken is sent at once with the later requests for the same repository. A password
@@ -23,9 +24,10 @@
 //! with the password, from which it can try to guess a weak one. The session is not
 //! offered if the address has a password, or if it has a user name and the server takes
 //! Basic too; nor through a proxy that passes `http://` requests on, which may share a
-//! connection between people. A server that refuses the session ends the call: no helper
-//! is asked then, and nothing weaker tried; the failure says that a user name in the
-//! address has the helper asked instead.
+//! connection between people. A server that refuses the session ends the call, unless the
+//! [`SignInRules`] have a helper asked then. By that **whoever sits between with a trusted
+//! certificate, and so can have the session refused, would be given the password**. The
+//! failure names the rule, and that a user name in the address has the helper asked.
 //!
 //! The sign-in is to `HTTP/` and the host, without a port. Over `https` it is tied to the
 //! server's certificate (`tls-server-end-point` of RFC 5929), so a server that checks this
@@ -112,11 +114,12 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gwz_connect::{
     CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
+    SignInRules,
 };
 use gwz_credentials::Answers;
 use gwz_git_url::{Address, Kind};
@@ -215,9 +218,11 @@ pub struct Http {
     pool: Arc<Pool<Dial>>,
     memory: Arc<Memory>,
     warn: Option<Warn>,
+    rules: Option<Rule>,
 }
 
 type Warn = Arc<dyn Fn(&str) + Send + Sync>;
+type Rule = Arc<dyn Fn() -> Result<SignInRules, Failure> + Send + Sync>;
 
 /// What one command learns as it goes.
 struct Memory {
@@ -225,8 +230,10 @@ struct Memory {
     moved: Mutex<HashMap<Scope, (Target, bool)>>,
     /// How to sign in with the user's Windows session, where there is one.
     sessions: Option<Begin>,
-    /// The `http://` servers that a warning was given for.
+    /// What a warning was given for: an `http://` server, or a refused session at one.
     warned: Mutex<HashSet<String>>,
+    /// The user's rules, once they were read.
+    rules: OnceLock<SignInRules>,
 }
 
 impl std::fmt::Debug for Http {
@@ -252,17 +259,41 @@ impl Http {
             moved: Mutex::default(),
             sessions,
             warned: Mutex::default(),
+            rules: OnceLock::new(),
         };
         Self {
             settings,
             pool: Arc::new(pool),
             memory: Arc::new(memory),
             warn: None,
+            rules: None,
         }
     }
 
-    /// Has `warn` called, by the thread that opens, with a text for people when an
-    /// address is `http://`: once for a server, before anything is sent to it.
+    /// Has `read` asked for the user's rules when a remote is opened, until it gives them;
+    /// a failure of it is that of the open. Without this they are the usual ones.
+    pub fn ruled_by(
+        mut self,
+        read: impl Fn() -> Result<SignInRules, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        self.rules = Some(Arc::new(read));
+        self
+    }
+
+    fn rules(&self) -> Result<SignInRules, Failure> {
+        match (self.memory.rules.get(), &self.rules) {
+            (Some(rules), _) => Ok(*rules),
+            (None, Some(read)) => {
+                let rules = read()?;
+                Ok(*self.memory.rules.get_or_init(|| rules))
+            }
+            (None, None) => Ok(SignInRules::default()),
+        }
+    }
+
+    /// Has `warn` called, by the thread that opens, with a text for people, once for a
+    /// server: when an address is `http://`, before anything is sent to it; and when the
+    /// server refuses the user's Windows session and no helper is asked for a password.
     pub fn warning(mut self, warn: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.warn = Some(Arc::new(warn));
         self

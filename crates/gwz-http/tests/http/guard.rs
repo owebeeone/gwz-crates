@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use gwz_connect::{Choice, Connector, Exchange, Failure, Redirects, Service};
+use gwz_connect::{
+    Choice, Connector, Exchange, Failure, NameAlone, Redirects, Service, SignInRules,
+};
 use gwz_git_url::Address;
 use gwz_http::{Git, Http, Limits, Settings};
 
@@ -106,14 +108,23 @@ impl Helper {
 
     pub fn connector(&self, ca: Option<&PathBuf>, limits: Limits) -> Http {
         let git = self.git.clone();
-        Http::new(Settings {
+        let http = Http::new(Settings {
             git,
             ..settings(ca, limits)
-        })
+        });
+        // The same on every system.
+        http.ruled_by(|| Ok(names(NameAlone::Try)))
     }
 
     pub fn plain(&self) -> Http {
         self.connector(None, Limits::default())
+    }
+}
+
+pub fn names(name_alone: NameAlone) -> SignInRules {
+    SignInRules {
+        name_alone,
+        ..SignInRules::default()
     }
 }
 

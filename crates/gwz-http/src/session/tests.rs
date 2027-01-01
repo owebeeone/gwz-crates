@@ -2,11 +2,14 @@
 //! What Windows makes of them is tested in `gwz-winauth`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Cancel, Choice, Connector, IdentityKind, Proxy, Service};
+use gwz_connect::{
+    CallContext, Cancel, Choice, Connector, IdentityKind, Proxy, RefusedSession, Service,
+    SignInRules,
+};
 
 use super::*;
 use crate::auth::basic;
@@ -218,11 +221,23 @@ fn a_server_that_takes_one_token_gets_one_with_each_request() {
     assert_eq!(without.count(), 2, "{requests:?}");
 }
 
+fn asks_helper(http: Http) -> Http {
+    http.ruled_by(|| {
+        Ok(SignInRules {
+            refused_session: RefusedSession::AskHelper,
+            ..SignInRules::default()
+        })
+    })
+}
+
 #[test]
 fn a_refused_session_is_the_end_of_it() {
     let server = far(Mode::Plain, &["Negotiate", "Basic"], Manner::Refuses);
     let helper = Helper::gives("end", "me", "pw1");
-    let connector = connector(&helper, stand_in);
+    let warned: Arc<Mutex<Vec<String>>> = Arc::default();
+    let warnings = Arc::clone(&warned);
+    let connector = connector(&helper, stand_in)
+        .warning(move |text| warnings.lock().unwrap().push(text.to_owned()));
     for requests in [3, 4] {
         let failure = list(&connector, &server.address("a")).unwrap_err();
         assert_eq!(failure.kind(), FailureKind::SignInRefused);
@@ -236,6 +251,80 @@ fn a_refused_session_is_the_end_of_it() {
     let connections: Vec<_> = seen(&server).iter().map(|row| row.0).collect();
     assert_eq!(connections, [0, 1, 1, 0, 0, 2, 2]);
     assert_eq!(helper.calls(), 0);
+    // Told once for the server, beside the one for `http://`.
+    let warned = warned.lock().unwrap();
+    let [_, session] = &warned[..] else {
+        panic!("{warned:?}");
+    };
+    let server = format!("{HOST}:{}: the server refused the account", server.port);
+    assert!(session.starts_with(&server), "{session}");
+    assert!(session.contains("https.refusedWindowsSession"), "{session}");
+}
+
+#[test]
+fn after_a_refused_session_the_helper_is_asked_if_the_rules_say_so() {
+    for (case, offers) in [
+        ("one", &["NTLM", "Basic"][..]),
+        ("two", &["Basic", "Negotiate", "NTLM"]),
+    ] {
+        let server = far(Mode::Plain, offers, Manner::Refuses);
+        let helper = Helper::gives(&format!("asks-{case}"), "me", "pw1");
+        let connector = asks_helper(connector(&helper, stand_in));
+        let address = server.address("a");
+        let mut exchange = open(&connector, &address, Service::UploadPackList).unwrap();
+        assert_eq!(exchange.report().identity, Some(IdentityKind::Helper));
+        read_all(&mut *exchange).unwrap();
+        drop(exchange);
+        // Nobody, two steps of the session, and the password on another connection.
+        let connections: Vec<_> = seen(&server).iter().map(|row| row.0).collect();
+        assert_eq!(connections, [0, 1, 1, 0], "{case}");
+        fetch(&connector, &server, "a");
+        assert_eq!(seen(&server).len(), 5);
+        assert_eq!(helper.calls(), 1);
+        for length in [4, 3 << 20] {
+            push(&connector, &address, &vec![7; length], 1 << 16).unwrap();
+        }
+        assert_eq!(helper.calls(), 2);
+        let all = seen(&server);
+        assert_eq!(all.iter().filter(|row| row.3 == 3 << 20).count(), 1);
+    }
+}
+
+#[test]
+fn a_password_that_is_refused_after_the_session_ends_it() {
+    let refused = "the server refused the user name and password from the Git credential helper";
+    let none = "signed in to Windows with, and no Git credential helper is configured";
+    let wrong = Helper::gives("both-wrong", "me", "other");
+    for (helper, part) in [(wrong, refused), (Helper::new("both-none", None), none)] {
+        let server = far(Mode::Plain, &["Negotiate", "Basic"], Manner::Refuses);
+        let connector = asks_helper(connector(&helper, stand_in));
+        for _ in 0..2 {
+            let failure = list(&connector, &server.address("a")).unwrap_err();
+            assert_eq!(failure.kind(), FailureKind::SignInRefused);
+            let text = failure.to_string();
+            assert!(text.contains(part), "{text}");
+        }
+        let shown = seen(&server).iter().filter(|row| row.2).count();
+        assert!(shown <= 3, "{shown}");
+        assert!(helper.calls() <= 1);
+    }
+}
+
+/// Then no rule can help, and none is named.
+#[test]
+fn a_server_that_takes_only_the_session_is_told_as_refusing_it() {
+    for rule in [|http| http, asks_helper] {
+        let server = far(Mode::Plain, &["NTLM"], Manner::Refuses);
+        let helper = Helper::gives("only-session", "me", "pw1");
+        let connector = rule(connector(&helper, stand_in));
+        for _ in 0..2 {
+            let failure = list(&connector, &server.address("a")).unwrap_err();
+            let expected = "the server refused the account that you are signed in to Windows with";
+            assert_eq!(failure.to_string(), expected);
+        }
+        assert_eq!(seen(&server).len(), 4);
+        assert_eq!(helper.calls(), 0);
+    }
 }
 
 #[test]

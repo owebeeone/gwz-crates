@@ -57,6 +57,7 @@ pub use cancel::{Cancel, CancelGuard};
 pub use context::CallContext;
 pub use failure::{Failure, FailureKind};
 pub use seam::{
-    Choice, Connector, Exchange, IdentityKind, Proxy, Redirects, Report, Service, Several, Shape,
+    Choice, Connector, Exchange, IdentityKind, NameAlone, Proxy, Redirects, RefusedSession, Report,
+    Service, Several, Shape, SignInRules,
 };
 pub use wait::{Stall, within};

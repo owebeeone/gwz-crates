@@ -72,6 +72,44 @@ pub struct Choice {
     pub redirects: Redirects,
 }
 
+/// What to do when a server refuses the user's Windows session and also takes a password.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RefusedSession {
+    /// Fail. Whoever can make the sign-in fail is then given no password.
+    #[default]
+    Stop,
+    /// Ask the user's credential helper, as Git does.
+    AskHelper,
+}
+
+/// What to do first with a user name that stands in an address without a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NameAlone {
+    /// Send it with an empty password, as Git does: some servers take a token so.
+    Try,
+    /// Ask the credential helper for its password, so that no server counts a failure.
+    AskHelper,
+}
+
+impl Default for NameAlone {
+    /// What gwz 1.1.0 did on each system.
+    fn default() -> Self {
+        match cfg!(windows) {
+            true => Self::AskHelper,
+            false => Self::Try,
+        }
+    }
+}
+
+/// What the user has settled about signing in to servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SignInRules {
+    /// After a refused Windows session.
+    pub refused_session: RefusedSession,
+    /// For a user name without a password.
+    pub name_alone: NameAlone,
+}
+
 /// The kind of identity a server was offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentityKind {

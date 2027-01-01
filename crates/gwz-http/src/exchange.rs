@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
 use gwz_connect::{
-    CallContext, Choice, Exchange, Failure, FailureKind, IdentityKind, Proxy, Redirects, Report,
-    Service, Stall,
+    CallContext, Choice, Exchange, Failure, FailureKind, IdentityKind, NameAlone, Proxy, Redirects,
+    RefusedSession, Report, Service, SignInRules, Stall,
 };
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Lease, Pool};
@@ -26,7 +26,7 @@ use crate::dial::{Dial, LATE};
 use crate::link::drive;
 use crate::session::{self, Signed};
 use crate::upload::Upload;
-use crate::{Http, Limits, Memory, redirect};
+use crate::{Http, Limits, Memory, Warn, redirect};
 
 /// The most of a request that is held.
 pub(crate) const HELD: usize = 1 << 20;
@@ -41,6 +41,11 @@ const DRAIN: Duration = Duration::from_millis(300);
 const SPENT: usize = 64 * 1024;
 /// The most of a server's words about a refusal that is read.
 const WORDS: usize = 4096;
+
+const STOPPED: &str = "the server refused the account that you are signed in to Windows with. It \
+     takes a password too: to have the Git credential helper asked for it, put your user name in \
+     the address, as in https://NAME@HOST/, or set https.refusedWindowsSession to askHelper in \
+     ~/.gwz.conf/config";
 
 /// What decides about a proxy: what the surroundings name, and the configuration.
 type Ways = (Proxies, Option<Proxy>);
@@ -138,6 +143,8 @@ pub(crate) struct Started {
     pub(crate) target: Target,
     /// Set once a redirect has led where no password may go: then nothing is signed in to.
     led_away: bool,
+    rules: SignInRules,
+    warn: Option<Warn>,
     /// The user name in the address.
     user: Option<String>,
     /// The sign-in that the address itself holds.
@@ -175,10 +182,13 @@ pub(crate) fn open(
     let ways = (http.settings.proxies.clone(), choice.proxy.clone());
     let limit = choice.per_host.unwrap_or(NonZeroUsize::MAX);
     let home = Target::new(address, limit)?.routed(&ways)?;
+    let rules = http.rules()?;
     let (user, password) = (address.user(), address.password());
-    let own = user
-        .or(password)
-        .map(|_| Arc::new(Token::of_address(user, password)));
+    let own = match rules.name_alone {
+        NameAlone::Try => user.or(password),
+        NameAlone::AskHelper => password,
+    };
+    let own = own.map(|_| Arc::new(Token::of_address(user, password)));
     let mut started = Started {
         pool: Arc::clone(&http.pool),
         memory: Arc::clone(&http.memory),
@@ -189,6 +199,8 @@ pub(crate) fn open(
         target: home.clone(),
         home,
         led_away: false,
+        rules,
+        warn: http.warn.clone(),
         user: address.user().map(str::to_owned),
         own,
         offered: None,
@@ -434,21 +446,29 @@ impl Started {
         let scope = self.scope();
         if let Some(sent) = self.sent.clone() {
             let failure = self.memory.signins.refused(&scope, &sent);
-            // As the released gwz: after what the address holds a helper has its turn.
-            if !basic || !matches!(sent.kind, IdentityKind::Password) {
+            // As the released gwz: after what the address holds a helper has its turn. After
+            // the Windows session, the user's rules say below.
+            if !basic || !matches!(sent.kind, IdentityKind::Password | IdentityKind::Session) {
                 return Err(told(failure));
             }
         }
-        // As the released gwz: before a helper, whose turn does not come afterwards. A proxy
-        // that passes requests on may use one connection to the server for many people.
+        // As the released gwz: before a helper. A proxy that passes requests on may use one
+        // connection to the server for many people.
         let password = self.own.as_ref().is_some_and(|own| own.has_password());
         let named = password || (basic && self.user.is_some());
         let usable = self.memory.sessions.is_some() && self.forwarder().is_none();
-        if let Some(package) = session.filter(|_| usable && !named) {
-            let token = Arc::new(Token::of_session(package));
-            let token = self.memory.signins.not_refused(&scope, token);
-            self.offered = Some(token.map_err(told)?);
-            return Ok(());
+        if usable && !named {
+            match (self.memory.signins.refused_session(&scope), session) {
+                (Some(before), _) if !basic => return Err(told(before.refusal())),
+                (Some(_), _) if self.rules.refused_session == RefusedSession::Stop => {
+                    return Err(refused(self.stopped()));
+                }
+                (None, Some(package)) => {
+                    self.offered = Some(Arc::new(Token::of_session(package)));
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         if !basic {
             return Err(refused(match session.filter(|_| usable) {
@@ -467,6 +487,20 @@ impl Started {
         let token = token.map_err(told)?;
         self.offered = Some(token);
         Ok(())
+    }
+
+    /// The server refused the Windows session, and no helper is asked for a password. A
+    /// clone may pass over a repository that refuses it, so this is also told at once.
+    fn stopped(&self) -> &'static str {
+        let server = &self.target.authority;
+        let mut told = self.memory.warned.lock();
+        let told = told.as_mut().unwrap_or_else(|poisoned| poisoned.get_mut());
+        if let Some(warn) = &self.warn
+            && told.insert(format!("session at {server}"))
+        {
+            warn(&format!("{server}: {STOPPED}"));
+        }
+        STOPPED
     }
 
     /// What a server said about a request it did not take, if that may be shown: short

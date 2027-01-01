@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gwz_connect::{CallContext, Cancel, Choice, Connector, FailureKind, IdentityKind, Service};
+use gwz_connect::{
+    CallContext, Cancel, Choice, Connector, Failure, FailureKind, IdentityKind, NameAlone, Service,
+    SignInRules,
+};
 use gwz_http::Limits;
 
 use crate::far::{Act, Mode, answer, context, good, list, open, read_all, serve};
-use crate::guard::{Helper, basic, challenge, guarded, push, with_user};
+use crate::guard::{Helper, basic, challenge, guarded, names, push, with_user};
 
 /// The password that no text may show.
 const MARKER: &str = "s3cretMARKER";
@@ -258,6 +261,41 @@ fn a_user_name_alone_is_sent_with_an_empty_password() {
             assert_eq!(helper.calls(), 0);
         }
     }
+}
+
+#[test]
+fn a_user_name_alone_is_not_sent_without_a_password_if_the_rules_say_so() {
+    for (case, userinfo) in [("alone", "me"), ("colon", "me:")] {
+        let server = serve(Mode::Plain, guarded(|_| Some("me:pw1".into())));
+        let helper = Helper::new(&format!("rule-{case}"), Some("echo password=pw1"));
+        let connector = helper.plain();
+        let connector = connector.ruled_by(|| Ok(names(NameAlone::AskHelper)));
+        list(&connector, &with_user(&server, userinfo, "a")).unwrap();
+        assert_eq!(offered(&server), [None, Some(basic("me:pw1"))], "{case}");
+        assert_eq!(helper.calls(), 1);
+    }
+}
+
+/// They are asked for when a remote is opened, until they are there, and then no more.
+#[test]
+fn rules_that_cannot_be_read_fail_the_call_before_anything_is_sent() {
+    let server = serve(Mode::Plain, good);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let connector = Helper::new("rules", None).plain().ruled_by(move || {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(Failure::new(FailureKind::BadSetting, "no such word")),
+            _ => Ok(SignInRules::default()),
+        }
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let failure = list(&connector, &server.address("a")).unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::BadSetting);
+    assert_eq!(server.seen.requests().len(), 0);
+    for _ in 0..2 {
+        list(&connector.clone(), &server.address("a")).unwrap();
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
 
 #[test]
