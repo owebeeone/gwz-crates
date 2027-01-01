@@ -32,8 +32,7 @@ impl Dial {
     ) -> Result<Session, Failure> {
         let settings = &self.settings;
         let (mut session, socket) = timed(&mut spent.connecting, || {
-            let file = settings.home.join(".ssh").join("known_hosts");
-            let known = KnownHosts::read(&file, &key.host, key.port)?;
+            let known = KnownHosts::of(settings, key)?;
             session::connect(engine, context, settings.limits, key, known)
         })?;
         let signed_in = timed(&mut spent.signing_in, || {

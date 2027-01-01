@@ -651,9 +651,11 @@ impl Started {
     /// idle is closed here too, and another takes its place.
     fn borrow(&mut self, context: &CallContext) -> Result<(), Failure> {
         let (mut key, limit) = (self.target.key.clone(), self.target.limit);
-        // A connection that the session has signed in serves nobody else.
+        // A connection that the session has signed in serves nobody else, and no other
+        // operation.
         if self.token().is_some_and(|token| token.session.is_some()) {
-            key.identity.push_str(" with the Windows session");
+            let operation = self.memory.operation;
+            key.identity += &format!(" with the Windows session, operation {operation}");
         }
         loop {
             let borrowed = self.pool.borrow(&key, &self.target.via, limit, context);

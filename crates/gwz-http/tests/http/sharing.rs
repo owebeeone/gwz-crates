@@ -7,11 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gwz_connect::{Choice, Connector, Service};
+use gwz_http::{Http, Limits, Settings};
 
 use crate::far::{
     Act, LIST, Mode, Server, chunk, connector, context, good, head, list, open, read_all, serve,
-    trusted,
+    settings, trusted,
 };
+use crate::guard::{Helper, guarded};
 
 /// Lists, and then a round of the transfer, under `limit`.
 fn member(connector: &gwz_http::Http, server: &Server, limit: usize) -> usize {
@@ -260,5 +262,23 @@ fn a_connection_serves_again_after_a_request_of_at_most_64_kibibytes() {
             transfer.finish(&context()).unwrap();
         }
         assert_eq!(server.seen.connections(), connections, "{length}");
+    }
+}
+
+#[test]
+fn another_operation_shares_the_connections_and_not_the_sign_ins() {
+    let server = serve(Mode::Plain, guarded(|_| Some("me:pw1".into())));
+    let helper = Helper::gives("operations", "me", "pw1");
+    let settings = Settings {
+        git: helper.git.clone(),
+        ..settings(None, Limits::default())
+    };
+    let first = Http::new(settings);
+    for round in 1..=3 {
+        let connector = first.for_operation();
+        list(&connector, &server.address("r")).unwrap();
+        list(&connector, &server.address("r")).unwrap();
+        assert_eq!(helper.calls(), round);
+        assert_eq!(server.seen.connections(), 1);
     }
 }

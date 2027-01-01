@@ -92,6 +92,8 @@
 //!
 //! The caller's thread drives its own connection: nothing runs between two calls, and
 //! dropping a connection closes its socket. One thread waits for the sockets of all.
+//! Another gets the crypto library ready, at most some 60 ms, and the last connector
+//! waits for it: a program must not end while a thread uses that library.
 //! Only connecting, asking a credential helper and a step of a sign-in with the Windows
 //! session have a thread of their own, because they may block and cannot be stopped: a
 //! look-up of a name, the system's check of a certificate, a domain controller. A caller
@@ -115,6 +117,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -139,7 +142,7 @@ use tls::Trust;
 ///
 /// `git2` sets `SSL_CERT_FILE` and `SSL_CERT_DIR` by itself when it starts, so a
 /// program that links it has to read them before it does.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The version of the program, which it tells the server.
     pub version: String,
@@ -162,7 +165,7 @@ pub struct Settings {
 
 /// The `git` program, which [`Http`] runs only to ask the user's credential helpers.
 /// `Debug` shows the names of the variables and not their values.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Git {
     /// Its name, looked for in `PATH`, or its path.
     pub program: OsString,
@@ -213,7 +216,8 @@ impl Default for Limits {
 /// Reaches remotes over HTTPS and HTTP.
 ///
 /// A clone shares the connections, what the server took of a sign-in and where its
-/// redirects led. The last one to go closes the connections and wipes the sign-ins.
+/// redirects led. [`for_operation`](Self::for_operation) shares the connections alone. The
+/// last one to go closes the connections and wipes the sign-ins.
 #[derive(Clone)]
 pub struct Http {
     settings: Settings,
@@ -222,6 +226,8 @@ pub struct Http {
     memory: Arc<Memory>,
     warn: Option<Warn>,
     rules: Option<Rule>,
+    /// How many operations there were.
+    operations: Arc<AtomicU64>,
 }
 
 type Warn = Arc<dyn Fn(&str) + Send + Sync>;
@@ -229,6 +235,8 @@ type Rule = Arc<dyn Fn() -> Result<SignInRules, Failure> + Send + Sync>;
 
 /// What one command learns as it goes.
 struct Memory {
+    /// The number of its operation.
+    operation: u64,
     signins: SignIns,
     moved: Mutex<HashMap<Scope, (Target, bool)>>,
     /// How to sign in with the user's Windows session, where there is one.
@@ -237,6 +245,20 @@ struct Memory {
     warned: Mutex<HashSet<String>>,
     /// The user's rules, once they were read.
     rules: OnceLock<SignInRules>,
+}
+
+impl Memory {
+    fn new(settings: &Settings, sessions: Option<Begin>, operation: u64) -> Arc<Self> {
+        let answers = Answers::new(settings.limits.sign_in);
+        Arc::new(Self {
+            operation,
+            signins: SignIns::new(settings.git.clone(), answers),
+            moved: Mutex::default(),
+            sessions,
+            warned: Mutex::default(),
+            rules: OnceLock::new(),
+        })
+    }
 }
 
 impl std::fmt::Debug for Http {
@@ -258,21 +280,26 @@ impl Http {
         let trust = Arc::new(Trust::new(&settings));
         let dial = Dial::new(&settings, Arc::clone(&trust));
         let pool = Pool::new(dial, SystemClock, Rules::default());
-        let answers = Answers::new(settings.limits.sign_in);
-        let memory = Memory {
-            signins: SignIns::new(settings.git.clone(), answers),
-            moved: Mutex::default(),
-            sessions,
-            warned: Mutex::default(),
-            rules: OnceLock::new(),
-        };
+        let memory = Memory::new(&settings, sessions, 0);
         Self {
             settings,
             pool: Arc::new(pool),
             trust,
-            memory: Arc::new(memory),
+            memory,
             warn: None,
             rules: None,
+            operations: Arc::default(),
+        }
+    }
+
+    /// A connector for another operation of the same program. It shares the connections, but
+    /// for those that the Windows session has signed in, and nothing else: it asks the
+    /// helpers again, reads the rules again, and warns again.
+    pub fn for_operation(&self) -> Self {
+        let operation = self.operations.fetch_add(1, Ordering::Relaxed) + 1;
+        Self {
+            memory: Memory::new(&self.settings, self.memory.sessions, operation),
+            ..self.clone()
         }
     }
 

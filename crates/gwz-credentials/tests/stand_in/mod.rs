@@ -5,8 +5,8 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -52,6 +52,8 @@ pub struct StandIn {
     pub place: PathBuf,
     /// How many conversations were begun with it.
     pub asked: Arc<AtomicUsize>,
+    /// What it holds, for the conversations that begin from now on.
+    pub held: Arc<Mutex<Vec<Held>>>,
 }
 
 /// The same key for the same number.
@@ -179,13 +181,15 @@ pub fn odd_keys() -> Vec<Vec<u8>> {
 /// Starts one in the runtime this is called in. `folder` is for its socket.
 pub fn start(folder: &Path, keys: Vec<impl Into<Held>>, mood: Mood) -> StandIn {
     let keys: Vec<Held> = keys.into_iter().map(Into::into).collect();
+    let held = Arc::new(Mutex::new(keys));
+    let keys = Arc::clone(&held);
     let asked = Arc::<AtomicUsize>::default();
     let count = Arc::clone(&asked);
     let place = listen(folder, move |line| {
         count.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(serve(line, keys.clone(), mood));
+        tokio::spawn(serve(line, keys.lock().unwrap().clone(), mood));
     });
-    StandIn { place, asked }
+    StandIn { place, asked, held }
 }
 
 async fn serve<L: AsyncRead + AsyncWrite + Unpin>(mut line: L, keys: Vec<Held>, mood: Mood) {

@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 use tokio::time::sleep;
 
 use super::{End, Server, Session, cause};
+use crate::known_hosts::KnownHosts;
 use crate::{Limits, PORT, Settings};
 
 const SERVER_LATE: &str =
@@ -214,6 +215,33 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Whether a later operation may use the connection: `known_hosts` still lists the
+    /// server, and the key that the server took signs again, for a user may have taken
+    /// either away meanwhile. One without a key is never good for a second operation.
+    pub(crate) fn holds_good(
+        &mut self,
+        context: &CallContext,
+        to: &Key,
+        proof: &Proof,
+        settings: &Settings,
+    ) -> Result<bool, Failure> {
+        let known = KnownHosts::of(settings, to);
+        let Some(key) = &self.key else {
+            return Ok(false);
+        };
+        if !known.is_ok_and(|known| self.is_known(&known)) {
+            return Ok(false);
+        }
+        let stall = Stall::new(Some(self.limits.agent), AGENT_LATE);
+        self.engine.run(context, &stall, async {
+            let found = Identities::find(proof.chosen.as_ref(), &settings.agent).await;
+            match found {
+                Ok(mut found) if found.offers().contains(key) => found.prove(key).await.is_ok(),
+                _ => false,
+            }
+        })
     }
 
     fn with_proof(

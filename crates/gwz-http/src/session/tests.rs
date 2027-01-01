@@ -513,3 +513,26 @@ fn a_later_sign_in_has_its_deadline_too() {
     assert_eq!(failure.to_string(), "signing in took too long");
     assert!(started.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+fn a_connection_that_is_signed_in_serves_one_operation() {
+    let server = far(Mode::Plain, &["NTLM"], Manner::Connection);
+    let first = connector(&Helper::new("operations", None), stand_in);
+    for connector in [&first, &first, &first.for_operation()] {
+        list(connector, &server.address("a")).unwrap();
+    }
+    let signed: Vec<_> = seen(&server)
+        .into_iter()
+        .map(|row| (row.0, row.2))
+        .collect();
+    let expected = [
+        (0, false),
+        (1, true),
+        (1, true),
+        (1, false),
+        (0, false),
+        (2, true),
+        (2, true),
+    ];
+    assert_eq!(signed, expected);
+}

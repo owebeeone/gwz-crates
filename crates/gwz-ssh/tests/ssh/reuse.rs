@@ -10,7 +10,7 @@ use gwz_connect::{CallContext, Cancel, Choice, Connector, Exchange, FailureKind,
 use gwz_connect_testkit::Step;
 use gwz_ssh::{Limits, Settings, Ssh};
 
-use crate::far::stand_in::Mood;
+use crate::far::stand_in::{self, Mood};
 use crate::far::{Act, At, Conduct, Far, address, context};
 
 const LIST: &[u8] = b"a list";
@@ -291,4 +291,118 @@ fn the_dead_connections_of_a_server_cost_one_wait() {
     assert_eq!((report.reused, report.attempts), (false, 2));
     assert!(spent >= SILENCE && spent < SILENCE * 2, "{spent:?}");
     assert_eq!(connections(&far), 5);
+}
+
+/// L9a: once for a connection, and not within one operation.
+#[test]
+fn a_later_operation_proves_itself_before_it_uses_a_connection() {
+    let far = good("later");
+    let port = far.stops(At::Never, Act::Hang);
+    let asked = || far.agent.asked.swap(0, Ordering::SeqCst);
+    let first = far.connector();
+    whole(&first, port, Service::UploadPackList);
+    whole(&first, port, Service::UploadPackList);
+    assert_eq!(asked(), 1);
+    let second = first.for_operation();
+    for (asks, signs) in [(1, true), (0, false)] {
+        let report = whole(&second, port, Service::UploadPackList);
+        assert!(report.reused && report.identity.is_some());
+        assert_eq!(report.signing_in > Duration::ZERO, signs);
+        assert_eq!(asked(), asks);
+    }
+    // The first is as good as the second, but not what the second has proved.
+    assert!(whole(&first, port, Service::UploadPackList).reused);
+    assert_eq!(asked(), 1);
+    assert_eq!(connections(&far), 1);
+}
+
+/// L9a: what the user has taken away meanwhile counts, and the failure says what it is.
+#[test]
+fn a_key_or_a_server_that_is_not_there_any_more_ends_the_reuse() {
+    type Take = fn(&Far);
+    let rows: [(Take, FailureKind, &str, usize); 3] = [
+        (
+            |far| far.agent.held.lock().unwrap().clear(),
+            FailureKind::SignInRefused,
+            "the SSH agent holds no key",
+            2,
+        ),
+        (
+            |far| far.know(""),
+            FailureKind::UnknownServer,
+            "known_hosts",
+            2,
+        ),
+        (
+            |far| {
+                let other = stand_in::key(7).into();
+                *far.agent.held.lock().unwrap() = vec![other];
+            },
+            FailureKind::SignInRefused,
+            "the server refused",
+            2,
+        ),
+    ];
+    for (row, (take, kind, text, connected)) in rows.into_iter().enumerate() {
+        let far = good(&format!("taken-{row}"));
+        let port = far.serve(|| Conduct {
+            takes: Some(vec![1]),
+            ..Conduct::new(At::Never, Act::Hang)
+        });
+        let first = far.connector();
+        whole(&first, port, Service::UploadPackList);
+        take(&far);
+        // Nothing changes for the operation that has signed in.
+        assert!(whole(&first, port, Service::UploadPackList).reused);
+        let started = far.seen.commands.lock().unwrap().len();
+        let failure = crate::far::fails(&first.for_operation(), &address(port, "/r"));
+        assert_eq!(failure.kind(), kind, "{failure}");
+        assert!(failure.to_string().contains(text), "{failure}");
+        assert_eq!(connections(&far), connected);
+        assert_eq!(far.seen.commands.lock().unwrap().len(), started);
+    }
+}
+
+/// A password says nothing about who asks now.
+#[test]
+fn a_connection_without_a_key_serves_one_operation() {
+    let far = good("no-key");
+    let port = far.serve(|| Conduct {
+        password: Some("pw"),
+        ..Conduct::new(At::Never, Act::Hang)
+    });
+    let to = format!("ssh://me:pw@127.0.0.1:{port}/r");
+    let to = gwz_git_url::parse(&to, gwz_git_url::Platform::Unix);
+    let first = far.connector();
+    for (connector, reused) in [
+        (first.clone(), false),
+        (first.clone(), true),
+        (first.for_operation(), false),
+    ] {
+        let opened = crate::far::open(&connector, &context(), &to);
+        let mut exchange = opened.unwrap();
+        assert_eq!(exchange.report().reused, reused);
+        list(&mut *exchange);
+        exchange.write(&context(), b"0000").unwrap();
+        exchange.finish(&context()).unwrap();
+    }
+}
+
+/// The agent may wait for a person, and the operation for neither longer than it wants.
+#[test]
+fn a_cancel_ends_the_second_proof() {
+    let far = Far::new("late", Mood::SignsLate(Duration::from_secs(2)), |_, _| {
+        vec![Step::Open, Step::Answer(LIST.into()), Step::Take]
+    });
+    let port = far.stops(At::Never, Act::Hang);
+    let first = far.connector();
+    whole(&first, port, Service::UploadPackList);
+    let soon = CallContext::new(
+        Cancel::new(),
+        Some(Instant::now() + Duration::from_millis(200)),
+    );
+    let started = Instant::now();
+    let opened = crate::far::open(&first.for_operation(), &soon, &address(port, "/r"));
+    assert_eq!(opened.map(drop).unwrap_err().kind(), FailureKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(1));
 }

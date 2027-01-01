@@ -14,11 +14,11 @@ include.workspace = true
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 base64ct = { version = "1", features = ["alloc"] }
 cfg-if = "1"
-gwz-connect = { version = "0.3.0", path = "../gwz-connect" }
-gwz-credentials = { version = "0.3.0", path = "../gwz-credentials", features = ["agent"] }
-gwz-git-url = { version = "0.3.0", path = "../gwz-git-url" }
-gwz-process = { version = "0.3.0", path = "../gwz-process" }
-gwz-pool = { version = "0.3.0", path = "../gwz-pool" }
+gwz-connect = { version = "0.3.1", path = "../gwz-connect" }
+gwz-credentials = { version = "0.3.1", path = "../gwz-credentials", features = ["agent"] }
+gwz-git-url = { version = "0.3.1", path = "../gwz-git-url" }
+gwz-process = { version = "0.3.1", path = "../gwz-process" }
+gwz-pool = { version = "0.3.1", path = "../gwz-pool" }
 russh = "0.67.1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 

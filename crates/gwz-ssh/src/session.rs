@@ -1,14 +1,14 @@
 mod sign_in;
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gwz_connect::{CallContext, Failure, FailureKind, Report, Service, Stall};
 use gwz_credentials::Identity;
 use gwz_pool::{Key, Place};
 use russh::client::{self, DisconnectReason, Msg};
-use russh::keys::PublicKeyOrCertificate;
+use russh::keys::{PublicKey, PublicKeyOrCertificate};
 use russh::{
     AlgorithmKind, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Error,
     Preferred, cipher, kex,
@@ -48,6 +48,8 @@ pub(crate) struct Session {
     pub(crate) key: Option<Identity>,
     /// What it took to open.
     pub(crate) spent: Report,
+    /// The last operation that may use it.
+    pub(crate) operation: u64,
 }
 
 /// What the library has told about the server.
@@ -57,6 +59,14 @@ struct Seen {
     windows: AtomicBool,
     /// The last service that it closed.
     closed: watch::Sender<Option<ChannelId>>,
+    /// The host key that it has shown.
+    host_key: Mutex<Option<PublicKey>>,
+}
+
+impl Seen {
+    fn host_key(&self) -> MutexGuard<'_, Option<PublicKey>> {
+        self.host_key.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Connects and checks the host key. The library calls [`Server::check_server_key`]
@@ -107,11 +117,18 @@ pub(crate) fn connect(
         limits,
         key: None,
         spent: Report::default(),
+        operation: 0,
     };
     Ok((session, same))
 }
 
 impl Session {
+    /// Whether `known` still lists the host key that the server has shown.
+    fn is_known(&self, known: &KnownHosts) -> bool {
+        let key = self.seen.host_key();
+        key.as_ref().is_some_and(|key| known.check(key).is_ok())
+    }
+
     /// Makes room for a service, which shows whether the connection still works.
     pub(crate) fn channel(&mut self, context: &CallContext) -> Result<Channel<Msg>, Failure> {
         let (stall, handle) = (self.silence(), &mut self.handle);
@@ -206,6 +223,7 @@ impl client::Handler for Server {
         match key {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
                 self.known.check(key).map_err(End::Untrusted)?;
+                *self.seen.host_key() = Some(key.clone());
                 Ok(true)
             }
             PublicKeyOrCertificate::Certificate(_) => Ok(false),

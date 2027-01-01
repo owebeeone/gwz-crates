@@ -7,7 +7,7 @@ use russh::Signer;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_key::Signature;
 use russh::keys::ssh_key::private::KeypairData;
-use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey, signature};
+use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PublicKey, signature};
 
 use crate::agent::Agent;
 use crate::{AgentError, AgentPlace, KeyFile};
@@ -85,6 +85,9 @@ impl From<Certificate> for Identity {
     }
 }
 
+/// What a text that [`Identities::prove`] has signed is for.
+const PURPOSE: &[u8] = b"gwz-connection-reuse";
+
 /// The identities to offer in one sign-in, and what signs with them.
 ///
 /// Offer them in their order until the server accepts one. If signing fails, only
@@ -159,6 +162,33 @@ impl Identities {
     /// form that GWZ cannot use.
     pub fn unusable(&self) -> usize {
         self.unusable
+    }
+
+    /// Shows that `identity`, one of the [offers](Self::offers), can still sign, with a new
+    /// random text. That has the form of what `ssh-keygen -Y sign` signs, so that nobody can
+    /// take it for a sign-in.
+    pub async fn prove(&mut self, identity: &Identity) -> Result<(), AgentError> {
+        let mut random = [0; 64];
+        aws_lc_rs::rand::fill(&mut random).map_err(|_| AgentError::NotSigned)?;
+        let mut text = b"SSHSIG".to_vec();
+        for field in [PURPOSE, b"", b"sha512", &random] {
+            text.extend((field.len() as u32).to_be_bytes());
+            text.extend(field);
+        }
+        let public = identity.offer.public_key().into_owned();
+        let is_rsa = matches!(public.algorithm(), Algorithm::Rsa { .. });
+        let hash = is_rsa.then_some(HashAlg::Sha512);
+        let signed = self.auth_sign(&identity.offer, hash, text.clone());
+        let signed = signed.await?;
+        let signature = signed
+            .strip_prefix(&text[..])
+            .and_then(|rest| rest.get(4..));
+        let signature = signature.and_then(|signature| Signature::try_from(signature).ok());
+        let verified = signature.map(|one| signature::Verifier::verify(&public, &text, &one));
+        match verified {
+            Some(Ok(())) => Ok(()),
+            _ => Err(AgentError::NotSigned),
+        }
     }
 
     /// Whether a key file or the agent signs.

@@ -2,8 +2,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once, OnceLock};
-use std::thread;
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
 
 use gwz_connect::{Failure, FailureKind};
 use rustls::crypto::aws_lc_rs::{self, kx_group};
@@ -34,6 +34,7 @@ pub(crate) struct Trust {
     config: OnceLock<Result<Arc<ClientConfig>, (FailureKind, String)>>,
     /// What [`Trust::get_ready`] does was begun.
     begun: Once,
+    random: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Trust {
@@ -48,6 +49,7 @@ impl Trust {
             folders: settings.ssl_cert_dir.clone(),
             config: OnceLock::new(),
             begun: Once::new(),
+            random: Mutex::default(),
         }
     }
 
@@ -57,10 +59,25 @@ impl Trust {
     pub(crate) fn get_ready(self: &Arc<Self>) {
         self.begun.call_once(|| {
             let named = |name: &str| thread::Builder::new().name(name.into());
-            drop(named("gwz-http-random").spawn(|| ::aws_lc_rs::rand::fill(&mut [0])));
+            let random = named("gwz-http-random").spawn(|| {
+                let _ = ::aws_lc_rs::rand::fill(&mut [0]);
+            });
+            *self.random() = random.ok();
             let trust = Arc::clone(self);
             drop(named("gwz-http-trust").spawn(move || drop(trust.config())));
         });
+    }
+
+    fn random(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
+        self.random.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until no thread gets the crypto library ready.
+    pub(crate) fn settle(&self) {
+        let random = self.random().take();
+        if let Some(random) = random {
+            let _ = random.join();
+        }
     }
 
     pub(crate) fn config(&self) -> Result<Arc<ClientConfig>, Failure> {

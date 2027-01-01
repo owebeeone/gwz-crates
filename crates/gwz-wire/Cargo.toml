@@ -11,11 +11,11 @@ include.workspace = true
 
 [dependencies]
 cfg-if = "1"
-gwz-connect = { version = "0.3.0", path = "../gwz-connect" }
-gwz-git-url = { version = "0.3.0", path = "../gwz-git-url" }
+gwz-connect = { version = "0.3.1", path = "../gwz-connect" }
+gwz-git-url = { version = "0.3.1", path = "../gwz-git-url" }
 
 [dev-dependencies]
-gwz-connect-testkit = { version = "0.3.0", path = "../gwz-connect-testkit" }
+gwz-connect-testkit = { version = "0.3.1", path = "../gwz-connect-testkit" }
 
 [lints]
 workspace = true

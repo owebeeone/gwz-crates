@@ -6,8 +6,11 @@ use std::path::Path;
 use aws_lc_rs::hmac;
 use base64ct::{Base64, Encoding};
 use gwz_connect::{Failure, FailureKind};
+use gwz_pool::Key;
 use russh::Preferred;
 use russh::keys::{Algorithm, PublicKey, PublicKeyBase64};
+
+use crate::Settings;
 
 /// What `known_hosts` says about one server.
 pub(crate) struct KnownHosts {
@@ -21,6 +24,12 @@ fn untrusted(text: &str) -> Failure {
 }
 
 impl KnownHosts {
+    /// What the user's file says now about the server of `key`.
+    pub(crate) fn of(settings: &Settings, key: &Key) -> Result<Self, Failure> {
+        let file = settings.home.join(".ssh").join("known_hosts");
+        Self::read(&file, &key.host, key.port)
+    }
+
     /// Reads what `file` says about `host`, by `[host]:port` or by the host alone,
     /// whatever the port. As in every release so far, a line with a pattern or for
     /// a certificate authority names nobody. But a key that is revoked for a pattern

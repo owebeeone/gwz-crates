@@ -140,6 +140,7 @@ impl Dial {
 
 impl Drop for Dial {
     fn drop(&mut self) {
+        self.trust.settle();
         let reactor = self.reactor.get_mut();
         if let Some(runtime) = reactor.unwrap_or_else(PoisonError::into_inner).take() {
             let_go(runtime);

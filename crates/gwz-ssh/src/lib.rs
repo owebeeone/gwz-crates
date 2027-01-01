@@ -14,6 +14,7 @@
 //! once the server has closed the service, and a later one starts its own service on
 //! it. If the connection turns out to be dead then, or its server allows only one
 //! service on each, another takes its place, before anything of the exchange was sent.
+//! A later operation has to prove itself first: see [`Ssh::for_operation`].
 //!
 //! # Threads
 //!
@@ -43,6 +44,7 @@ mod surroundings;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -64,7 +66,7 @@ const PORT: u16 = 22;
 
 /// What a program tells [`Ssh`] about its surroundings. The crate reads no file but
 /// these, and the environment only in [`from_environment`](Self::from_environment).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// The user's home folder, the same that `~/` stands for elsewhere in the program.
     /// Its `.ssh/known_hosts` lists the servers to trust; if there is none, no server
@@ -122,8 +124,8 @@ impl Default for Limits {
 
 /// Reaches remotes over SSH.
 ///
-/// A clone shares the connections, for operations that overlap: each has its clone,
-/// and what happens to one leaves the connections of the others alone. The last one
+/// A clone shares the connections, and so does what [`for_operation`](Self::for_operation)
+/// gives: what happens to one leaves the connections of the others alone. The last one
 /// to go closes them.
 #[derive(Clone)]
 pub struct Ssh {
@@ -132,6 +134,9 @@ pub struct Ssh {
     /// Hides passwords in the names of connections. Made for the first password: the
     /// first random number takes 20 ms, and every command makes a connector.
     salt: Arc<OnceLock<[u8; 32]>>,
+    /// The number of the operation that this is for, and how many there were.
+    operation: u64,
+    operations: Arc<AtomicU64>,
 }
 
 /// Without the salt: with it, a weak password could be guessed from a [`Key`].
@@ -158,6 +163,19 @@ impl Ssh {
             settings,
             pool: Arc::new(pool),
             salt: Arc::default(),
+            operation: 0,
+            operations: Arc::default(),
+        }
+    }
+
+    /// A connector for another operation of the same program. Before that one uses a
+    /// connection that it has not opened, `known_hosts` must still list the server, and the
+    /// key that signed in must sign a random text, in the agent or from its file. If not, or
+    /// if no key signed in, it gets a new connection, whose sign-in says what is wrong.
+    pub fn for_operation(&self) -> Self {
+        Self {
+            operation: self.operations.fetch_add(1, Ordering::Relaxed) + 1,
+            ..self.clone()
         }
     }
 
@@ -198,6 +216,15 @@ impl Ssh {
                 add(report, Some(&session.spent));
             }
             (report.reused, report.identity) = (reused, session.spent.identity);
+            if reused && session.operation != self.operation {
+                let good = timed(&mut report.signing_in, || {
+                    session.holds_good(context, &key, &proof, &self.settings)
+                });
+                if !good? {
+                    continue;
+                }
+            }
+            session.operation = self.operation;
             let opened = timed(&mut report.transferring, || session.channel(context));
             let mut channel = match opened {
                 Ok(channel) => channel,

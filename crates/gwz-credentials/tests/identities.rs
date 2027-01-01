@@ -422,8 +422,10 @@ async fn all_of_the_agent_is_offered_in_its_order() {
             let (taken, _) = sign_in(&mut found, one, hash).await;
             assert_eq!(taken.as_ref(), Some(one), "{one} {hash:?}");
         }
+        found.prove(one).await.unwrap();
     }
     let nobody = Identity::from(key(9).public_key().clone());
+    assert!(found.prove(&nobody).await.unwrap_err().is_refusal());
     assert_eq!(sign_in(&mut found, &nobody, None).await.0, None);
 
     let empty = Folder::new("empty");
@@ -432,6 +434,28 @@ async fn all_of_the_agent_is_offered_in_its_order() {
         .await
         .unwrap_err();
     assert!(matches!(error, IdentitiesError::NoKeys), "{error:?}");
+}
+
+#[tokio::test]
+async fn what_is_no_signature_proves_nothing() {
+    for mood in [
+        Mood::Refuses,
+        Mood::SignsNonsense,
+        Mood::LeavesWhenAskedToSign,
+    ] {
+        let folder = Folder::new(&format!("proof-{mood:?}"));
+        let agent = start(&folder.0, vec![key(1)], mood);
+        let place = AgentPlace::Only(agent.place);
+        let mut found = Identities::find(None, &place).await.unwrap();
+        let one = found.offers()[0].clone();
+        assert!(found.prove(&one).await.is_err(), "{mood:?}");
+    }
+    let folder = Folder::new("proof-file");
+    let path = folder.made("private", "", &["-t", "rsa", "-b", "2048"]);
+    let file = folder.read(&path).unwrap();
+    let mut found = Identities::find(Some(&file), &nobody()).await.unwrap();
+    let one = found.offers()[0].clone();
+    found.prove(&one).await.unwrap();
 }
 
 /// A certificate for the key `number`.
