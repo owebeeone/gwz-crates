@@ -19,8 +19,8 @@ agent = ["dep:aws-lc-rs", "dep:base64ct", "dep:pageant", "dep:russh", "dep:tokio
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"], optional = true }
 base64ct = { version = "1", features = ["alloc"], optional = true }
 cfg-if = "1"
-gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
-gwz-process = { version = "0.2.0", path = "../gwz-process" }
+gwz-connect = { version = "0.3.0", path = "../gwz-connect" }
+gwz-process = { version = "0.3.0", path = "../gwz-process" }
 russh = { version = "0.67.1", optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt"], optional = true }
 url = "2"
