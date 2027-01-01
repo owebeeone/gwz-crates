@@ -3,8 +3,9 @@
 //! afterwards: in the workflow `machine.yml`, which says so in [`THROWN_AWAY`].
 
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gwz_connect::{FailureKind, Proxy};
 use gwz_http::{Http, Limits, Proxies, Settings};
@@ -24,22 +25,13 @@ fn thrown_away() {
 fn run(program: &str, arguments: &[&str]) -> bool {
     println!("{program} {arguments:?}");
     let mut command = Command::new(program);
-    let mut child = command
-        .args(arguments)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let end = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < end {
-        if let Some(status) = child.try_wait().unwrap() {
-            println!("{status}");
-            return status.success();
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    println!("no end after 30 seconds: does it show a dialog?");
-    let _ = child.kill();
-    false
+    command.args(arguments).stdin(Stdio::null());
+    let (ended, end) = mpsc::channel();
+    thread::spawn(move || ended.send(command.status().unwrap()));
+    // One that waits longer shows a dialog, and nobody is there. Root's cannot be ended.
+    let status = end.recv_timeout(Duration::from_secs(30));
+    println!("{status:?}");
+    status.is_ok_and(|status| status.success())
 }
 
 /// A program and its arguments.
