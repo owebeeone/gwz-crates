@@ -47,7 +47,12 @@ def main(argv: list[str]) -> int:
     command = ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]
     metadata = json.loads(subprocess.check_output(command, cwd=publish.ROOT))
     wanted = {crate["name"]: WANTED for crate in metadata["packages"] if crate["publish"] != []}
-    wanted["gwz-git"] = {**WANTED, "repository_name": "gwz-git", "workflow_filename": "release.yml"}
+    wanted["gwz-git"] = {
+        **WANTED,
+        "repository_name": "gwz-git",
+        "workflow_filename": "release.yml",
+        "environment": None,
+    }
     for name, config_wanted in wanted.items():
         there = call(f"{API}?crate={name}")["github_configs"]
         if any(config_wanted.items() <= config.items() for config in there):
