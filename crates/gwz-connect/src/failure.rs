@@ -141,6 +141,16 @@ impl Failure {
         self.report.as_deref()
     }
 
+    /// The text for people, without what the server said.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// What the server said, as it is shown.
+    pub fn server_words(&self) -> Option<&str> {
+        self.words.as_deref()
+    }
+
     /// The kind of the failure.
     pub fn kind(&self) -> FailureKind {
         self.kind

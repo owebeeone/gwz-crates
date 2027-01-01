@@ -114,3 +114,9 @@ name = "choose the proxy that serves a host"
 owner = "gwz-proxy"
 entry = "choose"
 users = ["gwz-http"]
+
+[[capability]]
+name = "carry one call of the core and its remotes between two processes"
+owner = "gwz-wire"
+entry = "serve"
+users = ["gwz-cli", "gwz-py"]

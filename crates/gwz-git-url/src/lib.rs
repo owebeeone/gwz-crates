@@ -87,6 +87,7 @@ impl std::error::Error for Problem {}
 /// never any part of the text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Address {
+    text: String,
     kind: Kind,
     over_ssh: bool,
     user: Option<String>,
@@ -108,6 +109,12 @@ impl fmt::Debug for Address {
 }
 
 impl Address {
+    /// The address as it was written, to hand it to another process of GWZ. It may hold
+    /// a password: never show it.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The form of the address.
     pub fn kind(&self) -> &Kind {
         &self.kind
@@ -179,6 +186,7 @@ impl Address {
 /// Reads one address. Surrounding spaces are part of the text, as in Git.
 pub fn parse(text: &str, platform: Platform) -> Address {
     let mut address = Address {
+        text: text.to_owned(),
         kind: Kind::Local,
         over_ssh: false,
         user: None,

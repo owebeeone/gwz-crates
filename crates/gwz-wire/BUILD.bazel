@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["Cargo.toml"])
+
+# gwz-wire: one call of the core in a process of its own, over two pipes.
+# Built from the gwz workspace root, whose MODULE.bazel applies; this repository has none.
+rust_library(
+    name = "gwz_wire",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "@gwz_core_crates//:cfg-if",
+        "//gwz-crates/crates/gwz-connect:gwz_connect",
+        "//gwz-crates/crates/gwz-git-url:gwz_git_url",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -27,6 +27,7 @@ CRATES: dict[str, tuple[int, set[str], set[str]]] = {
     "gwz-proxy": (300, {"gwz-connect", "gwz-git-url", "gwz-winauth"}, {"cfg-if"}),
     "gwz-http": (3000, {"gwz-connect", "gwz-connect-testkit", "gwz-credentials", "gwz-git-url", "gwz-pool", "gwz-process", "gwz-proxy", "gwz-winauth"}, {"aws-lc-rs", "bytes", "cfg-if", "hyper", "hyper-util", "rcgen", "rustls", "rustls-platform-verifier", "socket2", "tokio", "tokio-rustls"}),
     "gwz-winauth": (300, set(), {"cfg-if", "windows-sys"}),
+    "gwz-wire": (1000, {"gwz-connect", "gwz-connect-testkit", "gwz-git-url"}, {"cfg-if"}),
 }
 FORBIDDEN = "gwz-core"
 PROCESS_OWNER = "gwz-process"

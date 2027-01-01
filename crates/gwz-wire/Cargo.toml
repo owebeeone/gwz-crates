@@ -1,0 +1,21 @@
+[package]
+name = "gwz-wire"
+description = "One call of GWZ's core in a process of its own: its events, its answer and its remotes, over two pipes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+include.workspace = true
+
+[dependencies]
+cfg-if = "1"
+gwz-connect = { version = "0.2.0", path = "../gwz-connect" }
+gwz-git-url = { version = "0.2.0", path = "../gwz-git-url" }
+
+[dev-dependencies]
+gwz-connect-testkit = { version = "0.2.0", path = "../gwz-connect-testkit" }
+
+[lints]
+workspace = true

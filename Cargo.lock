@@ -843,6 +843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwz-wire"
+version = "0.2.0"
+dependencies = [
+ "cfg-if",
+ "gwz-connect",
+ "gwz-connect-testkit",
+ "gwz-git-url",
+]
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

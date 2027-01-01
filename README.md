@@ -13,6 +13,7 @@ Small crates under GWZ's remote access. Each builds and tests alone.
 | `gwz-http` | Reaching a remote over HTTPS and HTTP: connecting, directly or through a proxy, the server's certificate, signing in with a user name and password or the user's Windows session, redirects, Git's smart HTTP, and the settings that every GWZ program uses for it | Options of a program; Git's own protocol and configuration; a credential helper for a proxy (none is asked) | 3,000 |
 | `gwz-proxy` | Which proxy serves a host, by Git's rules: of Git's configuration, the environment or Windows | Reaching it; reading Git's configuration | 300 |
 | `gwz-winauth` | The calls to Windows that are unsafe: reading the machine's proxy, and each step of a sign-in with the user's session | What a caller makes of an answer | 300 |
+| `gwz-wire` | One call of the core in a process of its own: its request, events and answer, and the seam, over two pipes | What a request means; starting the process; which remotes a core may have | 1,000 |
 | `gwz-pool` | Keeping and lending connections: which one to use, wait for, open or retire | What a connection is; sockets, threads, time | 1,000 |
 
 Dependencies point one way, and nothing here depends on gwz-core:
@@ -28,7 +29,7 @@ both and is only ever a dev-dependency. `gwz-process` uses `gwz-connect`. It and
 `gwz-process` and `gwz-credentials`, whose feature `agent` it turns on. Only that feature and
 `gwz-ssh` bring in an SSH library: without them no program links one. `gwz-http` uses
 `gwz-git-url`, `gwz-connect`, `gwz-pool`, `gwz-process`, `gwz-credentials`, `gwz-proxy` and `gwz-winauth`;
-only it brings in an HTTP and a TLS library.
+only it brings in an HTTP and a TLS library. `gwz-wire` uses `gwz-connect` and `gwz-git-url`.
 
 ## Checks
 
