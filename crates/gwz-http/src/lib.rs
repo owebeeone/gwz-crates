@@ -25,9 +25,10 @@
 //! offered if the address has a password, or if it has a user name and the server takes
 //! Basic too; nor through a proxy that passes `http://` requests on, which may share a
 //! connection between people. A server that refuses the session ends the call, unless the
-//! [`SignInRules`] have a helper asked then. By that **whoever sits between with a trusted
-//! certificate, and so can have the session refused, would be given the password**. The
-//! failure names the rule, and that a user name in the address has the helper asked.
+//! [`SignInRules`] have a helper asked then. The failure names the rule, and that a user
+//! name in the address has the helper asked. This spares a password where the session
+//! should have done; it is no protection from **somebody in between with a trusted
+//! certificate, who can ask for a password only and is then given one**, as with `git`.
 //!
 //! The sign-in is to `HTTP/` and the host, without a port. Over `https` it is tied to the
 //! server's certificate (`tls-server-end-point` of RFC 5929), so a server that checks this

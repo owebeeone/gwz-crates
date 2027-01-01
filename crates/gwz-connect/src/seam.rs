@@ -73,9 +73,10 @@ pub struct Choice {
 }
 
 /// What to do when a server refuses the user's Windows session and also takes a password.
+/// A server that asks only for a password is none of this: there the helper is asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RefusedSession {
-    /// Fail. Whoever can make the sign-in fail is then given no password.
+    /// Fail, and ask nobody for a password.
     #[default]
     Stop,
     /// Ask the user's credential helper, as Git does.

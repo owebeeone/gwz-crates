@@ -2,7 +2,9 @@
 //! change that for the whole machine, so they run only where the machine is thrown away
 //! afterwards: in the workflow `machine.yml`, which says so in [`THROWN_AWAY`].
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use gwz_connect::{FailureKind, Proxy};
 use gwz_http::{Http, Limits, Proxies, Settings};
@@ -20,11 +22,24 @@ fn thrown_away() {
 }
 
 fn run(program: &str, arguments: &[&str]) -> bool {
-    let done = Command::new(program).args(arguments).output().unwrap();
-    let said = String::from_utf8_lossy(&done.stdout);
-    println!("{program} {arguments:?}: {} {said}", done.status);
-    println!("{}", String::from_utf8_lossy(&done.stderr));
-    done.status.success()
+    println!("{program} {arguments:?}");
+    let mut command = Command::new(program);
+    let mut child = command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end {
+        if let Some(status) = child.try_wait().unwrap() {
+            println!("{status}");
+            return status.success();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    println!("no end after 30 seconds: does it show a dialog?");
+    let _ = child.kill();
+    false
 }
 
 /// A program and its arguments.
@@ -58,7 +73,9 @@ fn trust(file: &str, name: &str) -> (Call, Afterwards) {
     let add = "add-trusted-cert -d -r trustRoot -p ssl -k";
     let add: Vec<&str> = add.split(' ').collect();
     let add = [&["-n", "security"], &add[..], &[store, file]].concat();
-    let remove = texts(&["-n", "security", "remove-trusted-cert", "-d", file]);
+    // `remove-trusted-cert` shows a dialog, also to root. Without the certificate its trust
+    // setting names nobody.
+    let remove = texts(&["-n", "security", "delete-certificate", "-c", name, store]);
     (Call("sudo", texts(&add)), Afterwards(Call("sudo", remove)))
 }
 
