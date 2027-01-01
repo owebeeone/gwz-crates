@@ -1,0 +1,41 @@
+# What the system itself settles: an authority in its certificate store, and on Windows the
+# proxy of the machine. The tests change the machine, so they run here, where it is thrown
+# away, and nowhere else. On each push, and by hand.
+name: Machine
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.95.0"
+  GWZ_TEST_MACHINE_IS_THROWN_AWAY: "yes"
+
+jobs:
+  store:
+    name: Certificate store (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        shell: bash
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Let an administrator change what is trusted, without a dialog
+        if: runner.os == 'macOS'
+        run: sudo security authorizationdb write com.apple.trust-settings.admin allow
+      - name: An authority in the system's store
+        run: cargo test --locked -p gwz-http --test http -- --ignored --exact --nocapture machine::an_authority_in_the_systems_store_is_trusted_while_it_is_there
+      - name: The proxy of the machine
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p gwz-http --test http -- --ignored --exact --nocapture machine::the_proxy_of_a_windows_machine_is_used
