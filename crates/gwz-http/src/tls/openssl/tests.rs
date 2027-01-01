@@ -1,6 +1,6 @@
 //! What is trusted by default, with other folders in the place of the system's.
 
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
 use super::*;
 use crate::far::{Folder, authority};
@@ -66,6 +66,7 @@ fn every_layout_of_a_system_is_found_and_what_stands_for_it_is_kept_apart() {
                 folders,
                 config: OnceLock::new(),
                 begun: Once::new(),
+                random: Mutex::default(),
             };
             let found = system(&trust, &root);
             let found = found.iter().map(|found| match found == one.der() {
