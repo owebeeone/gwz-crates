@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Have crates.io trust `publish.yml` of this repository to publish each of its crates, once,
-and that of gwz-git, a repository with one crate, to publish it.
+and `release.yml` of gwz-git, a repository with one crate, to publish it.
 
     python scripts/trust.py            # say which crates lack it; change nothing
     python scripts/trust.py --create   # and add it to those
@@ -47,7 +47,7 @@ def main(argv: list[str]) -> int:
     command = ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]
     metadata = json.loads(subprocess.check_output(command, cwd=publish.ROOT))
     wanted = {crate["name"]: WANTED for crate in metadata["packages"] if crate["publish"] != []}
-    wanted["gwz-git"] = {**WANTED, "repository_name": "gwz-git"}
+    wanted["gwz-git"] = {**WANTED, "repository_name": "gwz-git", "workflow_filename": "release.yml"}
     for name, config_wanted in wanted.items():
         there = call(f"{API}?crate={name}")["github_configs"]
         if any(config_wanted.items() <= config.items() for config in there):
