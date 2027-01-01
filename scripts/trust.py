@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Have crates.io trust `publish.yml` of this repository to publish each of its crates, once.
+"""Have crates.io trust `publish.yml` of this repository to publish each of its crates, once,
+and that of gwz-git, a repository with one crate, to publish it.
 
     python scripts/trust.py            # say which crates lack it; change nothing
     python scripts/trust.py --create   # and add it to those
@@ -45,12 +46,14 @@ def call(url: str, body: dict | None = None) -> dict:
 def main(argv: list[str]) -> int:
     command = ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]
     metadata = json.loads(subprocess.check_output(command, cwd=publish.ROOT))
-    for name in (crate["name"] for crate in metadata["packages"] if crate["publish"] != []):
+    wanted = {crate["name"]: WANTED for crate in metadata["packages"] if crate["publish"] != []}
+    wanted["gwz-git"] = {**WANTED, "repository_name": "gwz-git"}
+    for name, config_wanted in wanted.items():
         there = call(f"{API}?crate={name}")["github_configs"]
-        if any(all(config.get(key) == value for key, value in WANTED.items()) for config in there):
+        if any(config_wanted.items() <= config.items() for config in there):
             print(f"{name}: is there")
         elif argv == ["--create"]:
-            call(API, {"github_config": {"crate": name, **WANTED}})
+            call(API, {"github_config": {"crate": name, **config_wanted}})
             print(f"{name}: added")
         else:
             print(f"{name}: missing ({len(there)} other)")
