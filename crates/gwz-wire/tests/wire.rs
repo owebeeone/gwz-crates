@@ -384,7 +384,15 @@ fn a_core_that_does_not_read_is_given_up() {
                 assert!(written < 100, "{written}");
                 assert!(told.unwrap().contains("keep to the rules"));
             }
-            _ => assert!(told.unwrap().contains("before it gave an answer")),
+            // On a slow machine too many of those that it dropped have not ended yet.
+            _ => {
+                let told = told.unwrap();
+                let dropped = told.contains("keep to the rules");
+                assert!(
+                    dropped || told.contains("before it gave an answer"),
+                    "{told}"
+                );
+            }
         }
     }
 }

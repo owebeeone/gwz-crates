@@ -5,7 +5,7 @@
 # It signs in as the trusted publisher of each crate (this repository, publish.yml, environment
 # crates-io), which crates.io accepts only for a name it has. With `new_crate` ticked it uses the
 # secret CARGO_REGISTRY_TOKEN of the environment instead, which has to be there. Afterwards the new
-# crate needs its trusted publisher, set by hand. That secret is also used if the sign-in fails.
+# crate needs its trusted publisher, which trust-crates.yml adds. That secret is also used if the sign-in fails.
 name: Publish
 
 on:
