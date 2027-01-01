@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::sleep;
 
 /// How long an address is tried alone before the next one is tried beside it.
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -44,19 +44,18 @@ where
     let mut places = places.into_iter().peekable();
     let mut tries = JoinSet::new();
     let mut failed = io::Error::other("the host has no address");
-    let mut due = Instant::now();
     loop {
+        // Not by a timer that is due at once: on Windows even that takes up to 15 ms.
+        if let Some(place) = places.next() {
+            tries.spawn(connect(place));
+        }
         tokio::select! {
-            () = sleep_until(due), if places.peek().is_some() => {}
+            () = sleep(HEAD_START), if places.peek().is_some() => {}
             Some(done) = tries.join_next() => match done.map_err(io::Error::from).flatten() {
                 Ok(socket) => return Ok(socket),
                 Err(error) => failed = error,
             },
             else => return Err(failed),
-        }
-        if let Some(place) = places.next() {
-            tries.spawn(connect(place));
-            due = Instant::now() + HEAD_START;
         }
     }
 }

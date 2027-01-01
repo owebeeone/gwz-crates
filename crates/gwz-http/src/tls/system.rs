@@ -7,6 +7,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 use rustls_platform_verifier::Verifier;
 
+use super::once::AskedOnce;
 use super::{Trust, unusable};
 
 pub(super) fn verifier(
@@ -26,5 +27,5 @@ pub(super) fn verifier(
             (FailureKind::BadSetting, text)
         }
     })?;
-    Ok(Arc::new(verifier))
+    Ok(Arc::new(AskedOnce::new(verifier)))
 }

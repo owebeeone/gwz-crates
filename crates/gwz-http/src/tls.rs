@@ -2,7 +2,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
+use std::thread;
 
 use gwz_connect::{Failure, FailureKind};
 use rustls::crypto::aws_lc_rs::{self, kx_group};
@@ -14,6 +15,7 @@ use crate::Settings;
 
 cfg_if::cfg_if! {
     if #[cfg(any(windows, target_os = "macos"))] {
+        mod once;
         mod system;
         use system::verifier;
     } else {
@@ -30,6 +32,8 @@ pub(crate) struct Trust {
     /// The folders that the user named.
     folders: Option<std::ffi::OsString>,
     config: OnceLock<Result<Arc<ClientConfig>, (FailureKind, String)>>,
+    /// What [`Trust::get_ready`] does was begun.
+    begun: Once,
 }
 
 impl Trust {
@@ -43,7 +47,20 @@ impl Trust {
             files: named.into_iter().flatten().collect(),
             folders: settings.ssl_cert_dir.clone(),
             config: OnceLock::new(),
+            begun: Once::new(),
         }
+    }
+
+    /// Begins, once, what takes long and needs no connection: the crypto library's first
+    /// random number, for which it measures the processor for 20 to 60 ms, and reading
+    /// the certificates. Whoever needs them waits, or does it if no thread could begin.
+    pub(crate) fn get_ready(self: &Arc<Self>) {
+        self.begun.call_once(|| {
+            let named = |name: &str| thread::Builder::new().name(name.into());
+            drop(named("gwz-http-random").spawn(|| ::aws_lc_rs::rand::fill(&mut [0])));
+            let trust = Arc::clone(self);
+            drop(named("gwz-http-trust").spawn(move || drop(trust.config())));
+        });
     }
 
     pub(crate) fn config(&self) -> Result<Arc<ClientConfig>, Failure> {

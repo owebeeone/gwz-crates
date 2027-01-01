@@ -8,6 +8,7 @@ use gwz_connect::{CallContext, Cancel, FailureKind};
 use gwz_pool::{Key, Opener};
 
 use super::Dial;
+use crate::tls::Trust;
 use crate::{Limits, Settings};
 
 /// A connector that is gone leaves a look-up that hangs to end by itself, quietly.
@@ -22,7 +23,7 @@ fn a_look_up_that_ends_after_its_connector_is_gone_says_nothing() {
         }
         before(panic);
     }));
-    let mut dial = Dial::new(&Settings {
+    let settings = Settings {
         version: String::new(),
         git_ssl_cainfo: None,
         ssl_cert_file: None,
@@ -30,7 +31,8 @@ fn a_look_up_that_ends_after_its_connector_is_gone_says_nothing() {
         proxies: Default::default(),
         limits: Limits::default(),
         git: crate::Git::default(),
-    });
+    };
+    let mut dial = Dial::new(&settings, Arc::new(Trust::new(&settings)));
     dial.look_up = |_, port| {
         thread::sleep(Duration::from_millis(300));
         Ok(vec![([127, 0, 0, 1], port).into()])

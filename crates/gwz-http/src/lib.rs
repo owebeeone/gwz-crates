@@ -132,6 +132,7 @@ use auth::{Scope, SignIns};
 use dial::Dial;
 use exchange::Target;
 use session::Begin;
+use tls::Trust;
 
 /// What a program tells [`Http`] about its surroundings. The crate reads the
 /// environment only in [`from_environment`](Self::from_environment).
@@ -217,6 +218,7 @@ impl Default for Limits {
 pub struct Http {
     settings: Settings,
     pool: Arc<Pool<Dial>>,
+    trust: Arc<Trust>,
     memory: Arc<Memory>,
     warn: Option<Warn>,
     rules: Option<Rule>,
@@ -253,7 +255,9 @@ impl Http {
     }
 
     fn with(settings: Settings, sessions: Option<Begin>) -> Self {
-        let pool = Pool::new(Dial::new(&settings), SystemClock, Rules::default());
+        let trust = Arc::new(Trust::new(&settings));
+        let dial = Dial::new(&settings, Arc::clone(&trust));
+        let pool = Pool::new(dial, SystemClock, Rules::default());
         let answers = Answers::new(settings.limits.sign_in);
         let memory = Memory {
             signins: SignIns::new(settings.git.clone(), answers),
@@ -265,10 +269,18 @@ impl Http {
         Self {
             settings,
             pool: Arc::new(pool),
+            trust,
             memory: Arc::new(memory),
             warn: None,
             rules: None,
         }
+    }
+
+    /// Begins on other threads what the first connection over HTTPS would wait for, 20 to
+    /// 60 ms. For a program that knows it is about to reach a remote: only speed depends
+    /// on it, and the first connection does it otherwise.
+    pub fn get_ready(&self) {
+        self.trust.get_ready();
     }
 
     /// Has `read` asked for the user's rules when a remote is opened, until it gives them;

@@ -1,7 +1,9 @@
-use std::future::pending;
+use std::future::{Future, pending};
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use tokio::runtime::Builder;
@@ -49,6 +51,21 @@ fn race(ports: &[u16]) -> (io::Result<u16>, Vec<u16>, Duration) {
         let tried = tried.lock().unwrap().clone();
         (won, tried, started.elapsed())
     })
+}
+
+#[test]
+fn no_timer_is_waited_for_before_the_first_address_is_tried() {
+    let runtime = Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(async {
+        let tried = Mutex::new(0);
+        let racing = first(places(&["10.0.0.1:1", "10.0.0.2:1"]), |_| {
+            *tried.lock().unwrap() += 1;
+            pending::<io::Result<()>>()
+        });
+        let begun = pin!(racing).poll(&mut Context::from_waker(Waker::noop()));
+        assert!(begun.is_pending());
+        assert_eq!(*tried.lock().unwrap(), 1);
+    });
 }
 
 #[test]
