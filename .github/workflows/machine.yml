@@ -31,9 +31,6 @@ jobs:
       - name: Install Rust toolchain
         shell: bash
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-      - name: Let an administrator change what is trusted, without a dialog
-        if: runner.os == 'macOS'
-        run: sudo security authorizationdb write com.apple.trust-settings.admin allow
       - name: An authority in the system's store
         run: cargo test --locked -p gwz-http --test http -- --ignored --exact --nocapture machine::an_authority_in_the_systems_store_is_trusted_while_it_is_there
       - name: The proxy of the machine
