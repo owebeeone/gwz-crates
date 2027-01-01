@@ -3,7 +3,7 @@
 use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -40,6 +40,8 @@ pub(crate) struct Dial {
     trust: Arc<Trust>,
     /// The program's version, which a proxy is told.
     version: Arc<str>,
+    /// The crypto library was told to get ready.
+    ready: Once,
     /// Waits for the sockets of all connections, on one thread. Made for the first one.
     reactor: Mutex<Option<Arc<Runtime>>>,
 }
@@ -65,6 +67,7 @@ impl Dial {
             look_up: system,
             trust: Arc::new(Trust::new(settings)),
             version: settings.version.as_str().into(),
+            ready: Once::new(),
             reactor: Mutex::default(),
         }
     }
@@ -80,6 +83,16 @@ impl Dial {
         Ok(Arc::clone(reactor.insert(Arc::new(runtime))))
     }
 
+    /// Has the crypto library find its first random number while a name is looked up.
+    /// It measures the processor for that, once in a program, for 20 to 60 ms.
+    fn get_ready(&self) {
+        self.ready.call_once(|| {
+            let named = thread::Builder::new().name("gwz-http-random".into());
+            // Without it, the first connection waits.
+            drop(named.spawn(|| aws_lc_rs::rand::fill(&mut [0])));
+        });
+    }
+
     /// Connects on a thread of its own and waits for it only as long as `context` and
     /// the limits allow.
     fn connect(&self, key: &Key, via: Option<Hop>, context: &CallContext) -> Result<Conn, Failure> {
@@ -92,6 +105,9 @@ impl Dial {
             trust: Arc::clone(&self.trust),
             version: Arc::clone(&self.version),
         };
+        if route.secure || route.via.as_ref().is_some_and(|hop| hop.secure) {
+            self.get_ready();
+        }
         let look_up = self.look_up;
         let (host, port, moved) = (key.host.clone(), key.port, Arc::clone(&stall));
         let (mut found, answer) = oneshot::channel();

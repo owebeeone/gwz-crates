@@ -1,14 +1,15 @@
 //! Which servers are trusted, and what old encryption is told as.
 
 use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use gwz_connect::{Failure, FailureKind};
 use gwz_http::{Http, Limits, Settings};
 use rcgen::{BasicConstraints, ExtendedKeyUsagePurpose, IsCa};
-use rustls::ServerConfig;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{HandshakeKind, ServerConfig, ServerConnection};
 use std::sync::Arc;
 
 use crate::far::{
@@ -425,4 +426,37 @@ fn a_server_without_modern_encryption_is_refused_and_told_why() {
         assert_eq!(failure.kind(), FailureKind::Protocol, "{kind}: {failure}");
         assert!(failure.to_string().contains("too old"), "{kind}: {failure}");
     }
+}
+
+/// Else each connection to a server that takes X25519 and nothing newer, as GitHub's
+/// do, costs one more way there and back.
+#[test]
+fn a_server_that_takes_x25519_need_not_ask_for_a_key() {
+    let folder = Folder::new("key");
+    let ca = authority("the test's authority");
+    let held = issued(&ca, HOST, -1, 100);
+    let named = folder.write("ca.pem", &ca.cert.pem());
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(held.key.serialize_der()));
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![held.cert.der().clone()], key)
+        .unwrap();
+    let listener = TcpListener::bind((HOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut session = ServerConnection::new(Arc::new(config)).unwrap();
+        while session.is_handshaking() {
+            session.complete_io(&mut socket).unwrap();
+        }
+        session.handshake_kind()
+    });
+    let connector = Http::new(settings(Some(&named), Limits::default()));
+    // The server goes after the greeting.
+    list(&connector, &address(&format!("https://{HOST}:{port}/r"))).unwrap_err();
+    assert_eq!(server.join().unwrap(), Some(HandshakeKind::Full));
 }

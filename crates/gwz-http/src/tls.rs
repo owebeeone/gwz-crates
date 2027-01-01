@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use gwz_connect::{Failure, FailureKind};
+use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::{AlertDescription, CertificateError, ClientConfig, Error, RootCertStore};
@@ -53,7 +54,16 @@ impl Trust {
     }
 
     fn build(&self) -> Result<Arc<ClientConfig>, (FailureKind, String)> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut provider = aws_lc_rs::default_provider();
+        // The library's own order has P-384 before X25519 and so sends no key for the
+        // latter. Most servers take it, GitHub's too, and would have to ask for one.
+        provider.kx_groups = vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ];
+        let provider = Arc::new(provider);
         let verifier = verifier(self, Arc::clone(&provider))?;
         let builder = ClientConfig::builder_with_provider(provider);
         let builder = builder.with_safe_default_protocol_versions();
