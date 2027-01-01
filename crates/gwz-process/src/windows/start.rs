@@ -173,10 +173,8 @@ fn environment(command: &Command) -> BTreeMap<OsString, (OsString, OsString)> {
 /// hand a batch file to a shell that reads the arguments by other rules.
 fn find(program: &OsStr, path: Option<&OsString>) -> io::Result<PathBuf> {
     let mut name = program.to_owned();
-    if !Path::new(program)
-        .extension()
-        .is_some_and(|end| end.eq_ignore_ascii_case("exe"))
-    {
+    let extension = Path::new(program).extension();
+    if !extension.is_some_and(|end| end.eq_ignore_ascii_case("exe")) {
         name.push(".exe");
     }
     if Path::new(program).components().count() > 1 {

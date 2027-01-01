@@ -87,9 +87,6 @@ cfg_if::cfg_if! {
             ends
         }
     } else {
-        /// A pipe that no child inherits by accident.
-        pub(crate) fn pipe() -> io::Result<(PipeReader, PipeWriter)> {
-            io::pipe()
-        }
+        pub(crate) use std::io::pipe;
     }
 }

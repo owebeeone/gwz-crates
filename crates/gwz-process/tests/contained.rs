@@ -3,7 +3,8 @@
 mod common;
 
 use std::error::Error;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -172,7 +173,7 @@ fn cancel_ends_the_child_and_what_it_started() {
 fn deadline_ends_the_child_and_what_it_started() {
     let folder = Folder::new("deadline");
     let call = call().with_deadline(Instant::now() + Duration::from_secs(6));
-    let mut terminal = Terminal::new();
+    let mut terminal = Terminal::default();
     let program = part(&["tree", folder.text()]);
     let result = program.run_on_terminal(&call, LIMIT, &mut terminal);
     assert_eq!(kind(result), FailureKind::TimedOut);
@@ -228,6 +229,7 @@ fn an_ended_call_starts_nothing() {
         assert_eq!(kind(program().run(call, LIMIT)), expected);
         assert_eq!(kind(program().hand_over(call)), expected);
         assert_eq!(kind(program().page(call)), expected);
+        assert_eq!(kind(program().talk(call, |_, _| ())), expected);
     }
     assert!(!folder.path().join("grandchild").exists());
 }
@@ -240,6 +242,7 @@ fn errors_name_the_program_and_the_reason_only() {
         program().run(&call(), LIMIT).map(drop),
         program().hand_over(&call()).map(drop),
         program().page(&call()).map(drop),
+        program().talk(&call(), |_, _| ()),
     ] {
         let error = result.unwrap_err();
         let ProcessError::NotStarted { program, source } = &error else {
@@ -260,6 +263,47 @@ fn errors_name_the_program_and_the_reason_only() {
         part(&["write", "2000000", "s3cret"]).run(&call().with_deadline(Instant::now()), 1);
     let text = stopped.unwrap_err().to_string();
     assert!(text.contains("actor") && !text.contains("s3cret"), "{text}");
+}
+
+#[test]
+fn gwz_and_a_program_of_its_own_talk_while_it_runs() {
+    let folder = Folder::new("talk");
+    let file = format!("{}/ended", folder.text());
+    let call = call();
+    let told = part(&["partner", "polite", &file]).talk(&call, |mut output, mut input| {
+        // Nothing but the end of its input ends it.
+        call.cancel().cancel();
+        let mut answer = [0; 5];
+        for word in [b"first", b"again"] {
+            input.write_all(word).unwrap();
+            output.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, word);
+        }
+        assert!(!Path::new(&file).exists());
+        "what was told"
+    });
+    assert_eq!(told.unwrap(), "what was told");
+    assert!(Path::new(&file).exists(), "it was waited for");
+}
+
+/// Another program that is started meanwhile must not keep the input open.
+#[test]
+fn a_program_that_does_not_end_with_its_input_is_killed() {
+    let folder = Folder::new("talk-deaf");
+    let file = format!("{}/held", folder.text());
+    let begin = Instant::now();
+    let other = part(&["partner", "deaf", &file]).talk(&call(), |_, input| {
+        let other = part(&["copy"]).talk(&call(), |mut output, theirs| {
+            drop(input);
+            folder.wait_for("held.ready");
+            drop(theirs);
+            output.read(&mut [0]).unwrap()
+        });
+        other.unwrap()
+    });
+    assert_eq!(other.unwrap(), 0);
+    assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
+    eventually("it is killed", || !folder.held("held"));
 }
 
 #[test]

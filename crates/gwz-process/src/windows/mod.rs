@@ -58,8 +58,7 @@ impl Contained {
             _modes: terminal.then(ConsoleModes::save).flatten(),
             console: has_console(),
         };
-        let job = &contained.job;
-        let process = start::start(&command, job, streams).map_err(failed)?;
+        let process = start::start(&command, &contained.job, streams).map_err(failed)?;
         let send = send.clone();
         let report = move || {
             let _ = send.send(run::Event::Exited(exit_status(&process).ok()));
@@ -74,14 +73,14 @@ impl Contained {
 
     pub(crate) fn look(&mut self, _task: Task<'_>) {}
 
-    /// Ends a child that runs, and all it started.
+    /// Ends a child that runs, and all it started: what is left after the grace time
+    /// ends when this is dropped, which closes the job.
     pub(crate) fn end(self, events: &Events, cancelled: bool) {
         // A Ctrl-C reached the child as well, so it may be ending already.
         if !(cancelled && self.console) {
             self.job.end();
         }
         events.exited_or(|| self.job.end());
-        self.job.end();
     }
 
     /// Sees to a child that has ended: when this is dropped, a successful one

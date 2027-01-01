@@ -137,8 +137,8 @@ fn watch(
     events: &Events,
 ) -> Result<Option<ExitStatus>, ProcessError> {
     loop {
-        let look = Instant::now() + LOOK;
-        match events.next(task.deadline().map_or(look, |end| end.min(look))) {
+        let wait = task.call.remaining().map_or(LOOK, |left| left.min(LOOK));
+        match events.next(Instant::now() + wait) {
             // Before the check: a cancel does not undo what the child has done.
             Some(Event::Exited(status)) => return Ok(status),
             Some(Event::TooMuch) => return Err(task.fail(ProcessError::Limit, TOO_MUCH)),

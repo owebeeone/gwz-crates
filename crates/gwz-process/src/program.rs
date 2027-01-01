@@ -1,12 +1,14 @@
 use std::ffi::OsStr;
-use std::io::{self, PipeWriter, Write};
+use std::io::{self, PipeReader, PipeWriter, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use gwz_connect::CallContext;
 
 use crate::error::Task;
-use crate::{ProcessError, run};
+use crate::{ProcessError, platform, run};
 
 /// The right to use the terminal. Unix has one foreground process group, so
 /// only one child at a time may ask the user something.
@@ -15,13 +17,6 @@ use crate::{ProcessError, run};
 /// exclusive borrow is what keeps a second terminal child from starting.
 #[derive(Debug, Default)]
 pub struct Terminal(());
-
-impl Terminal {
-    /// The program's one terminal token.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
 
 /// A program to start once: its arguments, directory, environment and input.
 ///
@@ -46,9 +41,8 @@ impl Program {
     }
 
     /// Adds one argument.
-    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
-        self.command.arg(arg);
-        self
+    pub fn arg(self, arg: impl AsRef<OsStr>) -> Self {
+        self.args([arg])
     }
 
     /// Adds arguments.
@@ -86,7 +80,9 @@ impl Program {
     ///
     /// The output returned may hold a credential, and its `Debug` form shows it.
     pub fn run(self, call: &CallContext, limit: usize) -> Result<Output, ProcessError> {
-        self.contained(call, limit, false)
+        self.begin(call, |task, command, input| {
+            run::run(task, command, input, limit, false)
+        })
     }
 
     /// Like [`run`](Self::run), for a program that may ask the user something
@@ -108,19 +104,21 @@ impl Program {
         limit: usize,
         _terminal: &mut Terminal,
     ) -> Result<Output, ProcessError> {
-        self.contained(call, limit, true)
+        self.begin(call, |task, command, input| {
+            run::run(task, command, input, limit, true)
+        })
     }
 
-    fn contained(
+    /// What every start begins with.
+    fn begin<T>(
         self,
         call: &CallContext,
-        limit: usize,
-        terminal: bool,
-    ) -> Result<Output, ProcessError> {
-        let program = &self.name();
+        start: impl FnOnce(Task<'_>, Command, Vec<u8>) -> Result<T, ProcessError>,
+    ) -> Result<T, ProcessError> {
+        let program = &self.command.get_program().to_string_lossy().into_owned();
         let task = Task { call, program };
         task.check()?;
-        run::run(task, self.command, self.input, limit, terminal)
+        start(task, self.command, self.input)
     }
 
     /// Gives the program gwz's own standard streams and terminal, and waits
@@ -129,35 +127,64 @@ impl Program {
     /// gwz never ends it. Cancelling `call` before the start prevents the
     /// start; afterwards this waits on, for the terminal belongs to the
     /// program. Check `call` when this returns.
-    pub fn hand_over(mut self, call: &CallContext) -> Result<ExitStatus, ProcessError> {
-        let program = &self.name();
-        let task = Task { call, program };
-        task.check()?;
-        self.command
-            .status()
-            .map_err(|error| task.not_started(error))
+    pub fn hand_over(self, call: &CallContext) -> Result<ExitStatus, ProcessError> {
+        self.start(call, |command| command.status())
     }
 
     /// Starts a pager: like [`hand_over`](Self::hand_over), but the program
     /// reads what the caller writes to the returned [`Pager`].
-    pub fn page(mut self, call: &CallContext) -> Result<Pager, ProcessError> {
-        let program = &self.name();
-        let task = Task { call, program };
-        task.check()?;
-        let failed = |error| task.not_started(error);
-        // Not the platform's own pipe: at the end of a named one, as that is on
-        // macOS, `less` waits for more.
-        let (theirs, input) = io::pipe().map_err(failed)?;
-        let child = self.command.stdin(theirs).spawn().map_err(failed)?;
-        Ok(Pager {
-            child,
-            input,
-            call: call.clone(),
+    pub fn page(self, call: &CallContext) -> Result<Pager, ProcessError> {
+        self.start(call, |command| {
+            // Not the platform's own pipe: at the end of a named one, as that is on
+            // macOS, `less` waits for more.
+            Ok(Pager {
+                child: command.stdin(Stdio::piped()).spawn()?,
+                call: call.clone(),
+            })
         })
     }
 
-    fn name(&self) -> String {
-        self.command.get_program().to_string_lossy().into_owned()
+    /// Runs a program of gwz's own that gwz speaks with: `talk` gets the program's
+    /// standard output and input, and what it returns is returned. The program's
+    /// error output is gwz's own.
+    ///
+    /// The program has to end when its input does, and so it also ends when gwz is
+    /// killed. One that has not ended a second after `talk` has returned and dropped
+    /// the input is killed. Until then gwz never ends it, and cancelling `call` only
+    /// prevents the start: `talk` tells the program what it should know.
+    ///
+    /// It is in gwz's own process group, and so hears each Ctrl-C of the terminal.
+    pub fn talk<T>(
+        self,
+        call: &CallContext,
+        talk: impl FnOnce(PipeReader, PipeWriter) -> T,
+    ) -> Result<T, ProcessError> {
+        let (mut child, output, input) = self.start(call, |command| {
+            let (theirs, input) = platform::pipe()?;
+            let (output, their_output) = platform::pipe()?;
+            command.stdin(theirs).stdout(their_output);
+            Ok((command.spawn()?, output, input))
+        })?;
+        let result = talk(output, input);
+        let end = Instant::now() + run::GRACE;
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < end {
+            sleep(Duration::from_millis(2));
+        }
+        // gwz has no right to end one that runs as another user, and leaves it.
+        let _ = child.kill().and_then(|()| child.wait());
+        Ok(result)
+    }
+
+    /// Starts the program without a container. The streams that gwz gave it are
+    /// closed here afterwards.
+    fn start<T>(
+        self,
+        call: &CallContext,
+        start: impl FnOnce(&mut Command) -> io::Result<T>,
+    ) -> Result<T, ProcessError> {
+        self.begin(call, |task, mut command, _| {
+            start(&mut command).map_err(|error| task.not_started(error))
+        })
     }
 }
 
@@ -170,26 +197,22 @@ impl Program {
 #[must_use = "a pager keeps the terminal until it has been waited for"]
 pub struct Pager {
     child: Child,
-    input: PipeWriter,
     call: CallContext,
 }
 
 impl Pager {
     /// Ends the pager's input and waits until the user quits it, which
     /// cancelling the call does not cut short.
-    pub fn finish(self) -> io::Result<ExitStatus> {
-        let Self {
-            mut child, input, ..
-        } = self;
-        drop(input);
-        child.wait()
+    pub fn finish(mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
     }
 }
 
 impl Write for Pager {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.call.check().map_err(io::Error::other)?;
-        self.input.write(bytes)
+        let input = self.child.stdin.as_mut();
+        input.map_or(Ok(0), |input| input.write(bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {

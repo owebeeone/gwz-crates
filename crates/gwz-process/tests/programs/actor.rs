@@ -20,6 +20,18 @@ fn main() {
         ["copy"] => {
             io::copy(&mut io::stdin(), &mut io::stdout()).unwrap();
         }
+        // Echoes its input as gwz's core would, and does as `end` says when that ends.
+        ["partner", end, file] => {
+            let mut word = [0; 5];
+            while io::stdin().read_exact(&mut word).is_ok() {
+                io::stdout().write_all(&word).unwrap();
+                io::stdout().flush().unwrap();
+            }
+            if end == "deaf" {
+                hold(file);
+            }
+            fs::write(file, "").unwrap();
+        }
         ["save", file] => {
             let mut file = File::create(file).unwrap();
             io::copy(&mut io::stdin(), &mut file).unwrap();
@@ -159,7 +171,7 @@ fn gwz(kind: &str, seconds: &str, report: &str, command: &[&str]) {
     let program = Program::new(command[0]).args(&command[1..]);
     let result = match kind {
         "quiet" => program.run(&call, 10_000),
-        _ => program.run_on_terminal(&call, 10_000, &mut Terminal::new()),
+        _ => program.run_on_terminal(&call, 10_000, &mut Terminal::default()),
     };
     let text = match result {
         Ok(output) => format!(

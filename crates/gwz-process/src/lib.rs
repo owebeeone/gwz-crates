@@ -1,13 +1,14 @@
 //! Starts, contains, stops and reaps every child process of GWZ.
 //!
 //! What the child is for is the caller's business. The caller picks one of
-//! three kinds, by the method that starts the [`Program`]:
+//! four kinds, by the method that starts the [`Program`]:
 //!
 //! | Kind | Use it for | Who ends it |
 //! |---|---|---|
 //! | [`run`](Program::run): quiet | A child that never asks the user anything | gwz |
 //! | [`run_on_terminal`](Program::run_on_terminal) | A child that may ask: `git commit` and `git tag` with their hooks and signers, a prompting credential helper | gwz |
 //! | [`hand_over`](Program::hand_over), [`page`](Program::page) | A `gwz forall` command, a pager | The user, never gwz |
+//! | [`talk`](Program::talk) | gwz's own core, as a process that gwz speaks with | Itself, when gwz closes its input |
 //!
 //! # What gwz ends
 //!

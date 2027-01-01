@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::time::Instant;
 
 use gwz_connect::{CallContext, Failure};
 
@@ -77,9 +76,5 @@ impl Task<'_> {
             let text = format!("{} was stopped: {failure}", self.program);
             ProcessError::Stopped(Failure::new(failure.kind(), text))
         })
-    }
-
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.call.remaining().map(|left| Instant::now() + left)
     }
 }
