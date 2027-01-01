@@ -437,9 +437,6 @@ fn what_one_server_refused_says_nothing_about_another() {
 fn a_silent_agent_costs_a_later_operation_one_wait() {
     const WAIT: Duration = Duration::from_millis(500);
     let far = good("speaks");
-    let silent = Far::new("says-nothing", Mood::SilentWhenAskedToSign, |_, _| {
-        Vec::new()
-    });
     let port = far.stops(At::Never, Act::Hang);
     let first = Ssh::new(Settings {
         limits: Limits {
@@ -459,7 +456,7 @@ fn a_silent_agent_costs_a_later_operation_one_wait() {
     }
     drop(all);
     thread::sleep(Duration::from_millis(100));
-    std::fs::rename(&silent.agent.place, &far.agent.place).unwrap();
+    *far.agent.mood.lock().unwrap() = Mood::SilentWhenAskedToSign;
     let next = first.for_operation();
     let started = Instant::now();
     thread::scope(|scope| {

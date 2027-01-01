@@ -54,6 +54,8 @@ pub struct StandIn {
     pub asked: Arc<AtomicUsize>,
     /// What it holds, for the conversations that begin from now on.
     pub held: Arc<Mutex<Vec<Held>>>,
+    /// What it does, for the conversations that begin from now on.
+    pub mood: Arc<Mutex<Mood>>,
 }
 
 /// The same key for the same number.
@@ -185,11 +187,19 @@ pub fn start(folder: &Path, keys: Vec<impl Into<Held>>, mood: Mood) -> StandIn {
     let keys = Arc::clone(&held);
     let asked = Arc::<AtomicUsize>::default();
     let count = Arc::clone(&asked);
+    let mood = Arc::new(Mutex::new(mood));
+    let now = Arc::clone(&mood);
     let place = listen(folder, move |line| {
         count.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(serve(line, keys.lock().unwrap().clone(), mood));
+        let (keys, mood) = (keys.lock().unwrap().clone(), *now.lock().unwrap());
+        tokio::spawn(serve(line, keys, mood));
     });
-    StandIn { place, asked, held }
+    StandIn {
+        place,
+        asked,
+        held,
+        mood,
+    }
 }
 
 async fn serve<L: AsyncRead + AsyncWrite + Unpin>(mut line: L, keys: Vec<Held>, mood: Mood) {
