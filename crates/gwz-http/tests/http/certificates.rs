@@ -127,6 +127,25 @@ fn a_named_file_that_cannot_be_read_names_its_variable_and_not_itself() {
     }
 }
 
+/// For a program that lives long.
+#[test]
+fn a_named_file_that_comes_late_is_read_by_the_next_exchange() {
+    let folder = Folder::new("late");
+    let one = trusted("late-server");
+    let server = serve(Mode::Tls(one.server.clone()), good);
+    let late = folder.0.join("late.pem");
+    let connector = Http::new(settings(Some(&late), Limits::default()));
+    for _ in 0..2 {
+        let failure = list(&connector.for_operation(), &server.address("r")).unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::BadSetting, "{failure}");
+    }
+    std::fs::copy(&one.file, &late).unwrap();
+    list(&connector.for_operation(), &server.address("r")).unwrap();
+    // And then no more.
+    std::fs::remove_file(&late).unwrap();
+    list(&connector.for_operation(), &server.address("r")).unwrap();
+}
+
 #[test]
 fn the_files_of_both_variables_are_trusted() {
     let [one, other] = ["both-one", "both-other"].map(trusted);

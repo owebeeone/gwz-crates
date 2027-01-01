@@ -1,6 +1,7 @@
 //! Signing in: with the password of the address, then with one key after the other, and
 //! with the answer of a credential helper to a server that takes no key.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{Context, SHA256};
@@ -19,7 +20,7 @@ use tokio::time::sleep;
 
 use super::{End, Server, Session, cause};
 use crate::known_hosts::KnownHosts;
-use crate::{Limits, PORT, Settings};
+use crate::{Limits, PORT, Proved, Settings};
 
 const SERVER_LATE: &str =
     "the server did not answer the sign-in in time; try again, or allow a longer SSH timeout";
@@ -73,8 +74,9 @@ struct Tried {
 
 /// How far the password of the address and the keys have led.
 enum Reached {
-    /// Signed in, with this key if it was one.
-    In(Option<Box<Identity>>),
+    /// Signed in, with this key if it was one. Those that were refused before it, if it
+    /// was enough.
+    In(Option<(Identity, Option<Vec<Identity>>)>),
     /// The server takes a password, and no key.
     Password(Tried),
 }
@@ -209,7 +211,10 @@ impl Session {
     ) -> Result<(), Failure> {
         let user = to.user.as_deref().unwrap_or_default();
         match self.with_proof(context, socket, user, proof, settings)? {
-            Reached::In(key) => self.key = key.map(|key| *key),
+            Reached::In(None) => {}
+            Reached::In(Some((key, refused))) => {
+                (self.key, self.refused) = (Some(key), refused);
+            }
             Reached::Password(tried) => {
                 self.with_helper(context, tried, user, to, settings)?;
             }
@@ -219,29 +224,45 @@ impl Session {
 
     /// Whether a later operation may use the connection: `known_hosts` still lists the
     /// server, and the key that the server took signs again, for a user may have taken
-    /// either away meanwhile. One without a key is never good for a second operation.
+    /// either away meanwhile. A new key that would be offered before it might sign in as
+    /// somebody else, and so ends this too. One without a key, or with more than one, is
+    /// never good for a second operation. `proved` has what this operation has found out.
     pub(crate) fn holds_good(
         &mut self,
         context: &CallContext,
         to: &Key,
         proof: &Proof,
         settings: &Settings,
+        proved: &Mutex<Proved>,
     ) -> Result<bool, Failure> {
         let known = KnownHosts::of(settings, to);
-        let Some(key) = &self.key else {
+        let (Some(key), Some(refused)) = (&self.key, &self.refused) else {
             return Ok(false);
         };
         if !known.is_ok_and(|known| self.is_known(&known)) {
             return Ok(false);
         }
+        // While one connection's key signs, the others wait: a person may have to touch it.
+        let mut proved = proved.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = proved.iter();
+        if let Some((_, _, good)) =
+            known.find(|(place, one, _)| *place == to.identity && one == key)
+        {
+            return Ok(*good);
+        }
         let stall = Stall::new(Some(self.limits.agent), AGENT_LATE);
-        self.engine.run(context, &stall, async {
+        let good = self.engine.run(context, &stall, async {
             let found = Identities::find(proof.chosen.as_ref(), &settings.agent).await;
-            match found {
-                Ok(mut found) if found.offers().contains(key) => found.prove(key).await.is_ok(),
-                _ => false,
-            }
-        })
+            let Ok(mut found) = found else {
+                return false;
+            };
+            let mut before = found.offers().iter().take_while(|one| *one != key);
+            before.all(|one| refused.contains(one))
+                && found.offers().contains(key)
+                && found.prove(key).await.is_ok()
+        })?;
+        proved.push((to.identity.clone(), key.clone(), good));
+        Ok(good)
     }
 
     fn with_proof(
@@ -310,12 +331,15 @@ impl Session {
                 deserted: false,
                 rsa: None,
             };
-            for offer in offers {
+            for (number, offer) in offers.iter().enumerate() {
                 stall.turn(limits.sign_in(), SERVER_LATE);
                 let name = offer.to_string();
                 let answer = with_key(handle, user, offer.offer(), &mut signer).await;
                 match answer {
-                    Ok(AuthResult::Success) => return Ok(Reached::In(Some(Box::new(offer)))),
+                    Ok(AuthResult::Success) => {
+                        let refused = tried.half.is_none().then(|| offers[..number].to_vec());
+                        return Ok(Reached::In(Some((offer.clone(), refused))));
+                    }
                     Ok(AuthResult::Failure {
                         partial_success: true,
                         ..

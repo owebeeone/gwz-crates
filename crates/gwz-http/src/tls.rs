@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use gwz_connect::{Failure, FailureKind};
@@ -25,13 +25,14 @@ cfg_if::cfg_if! {
     }
 }
 
-/// What to trust. It is read once, at the first connection that needs it.
+/// What to trust. It is read at the first connection that needs it, and no more once that
+/// has succeeded.
 pub(crate) struct Trust {
     /// The files that the user named, each with the variable that names it.
     files: Vec<(&'static str, PathBuf)>,
     /// The folders that the user named.
     folders: Option<std::ffi::OsString>,
-    config: OnceLock<Result<Arc<ClientConfig>, (FailureKind, String)>>,
+    config: Mutex<Option<Arc<ClientConfig>>>,
     /// What [`Trust::get_ready`] does was begun.
     begun: Once,
     random: Mutex<Option<JoinHandle<()>>>,
@@ -47,7 +48,7 @@ impl Trust {
         Self {
             files: named.into_iter().flatten().collect(),
             folders: settings.ssl_cert_dir.clone(),
-            config: OnceLock::new(),
+            config: Mutex::default(),
             begun: Once::new(),
             random: Mutex::default(),
         }
@@ -81,10 +82,13 @@ impl Trust {
     }
 
     pub(crate) fn config(&self) -> Result<Arc<ClientConfig>, Failure> {
-        let built = self.config.get_or_init(|| self.build());
-        built
-            .clone()
-            .map_err(|(kind, text)| Failure::new(kind, text))
+        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(config) = &*config {
+            return Ok(Arc::clone(config));
+        }
+        let built = self.build();
+        let built = built.map_err(|(kind, text)| Failure::new(kind, text))?;
+        Ok(Arc::clone(config.insert(built)))
     }
 
     fn build(&self) -> Result<Arc<ClientConfig>, (FailureKind, String)> {

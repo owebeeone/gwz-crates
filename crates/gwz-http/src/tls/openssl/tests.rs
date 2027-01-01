@@ -1,6 +1,6 @@
 //! What is trusted by default, with other folders in the place of the system's.
 
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, Once};
 
 use super::*;
 use crate::far::{Folder, authority};
@@ -64,7 +64,7 @@ fn every_layout_of_a_system_is_found_and_what_stands_for_it_is_kept_apart() {
             let trust = Trust {
                 files,
                 folders,
-                config: OnceLock::new(),
+                config: Mutex::default(),
                 begun: Once::new(),
                 random: Mutex::default(),
             };

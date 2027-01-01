@@ -46,6 +46,8 @@ pub(crate) struct Session {
     pub(crate) limits: Limits,
     /// The key that the server accepted, if it was a key.
     pub(crate) key: Option<Identity>,
+    /// The keys that it was offered before. Nothing if it wanted more than one.
+    pub(crate) refused: Option<Vec<Identity>>,
     /// What it took to open.
     pub(crate) spent: Report,
     /// The last operation that may use it.
@@ -116,6 +118,7 @@ pub(crate) fn connect(
         seen,
         limits,
         key: None,
+        refused: None,
         spent: Report::default(),
         operation: 0,
     };

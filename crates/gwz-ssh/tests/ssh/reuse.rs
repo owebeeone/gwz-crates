@@ -143,7 +143,7 @@ fn a_cancelled_operation_leaves_the_connections_of_others() {
     let far = good("others");
     let port = far.stops(At::Never, Act::Hang);
     let one = far.connector();
-    let other = one.clone();
+    let other = one.for_operation();
     let mut kept = begin(&other, port, Service::UploadPackList, 2);
     let mut ended = begin(&one, port, Service::ReceivePackList, 2);
     list(&mut *ended);
@@ -155,7 +155,8 @@ fn a_cancelled_operation_leaves_the_connections_of_others() {
     list(&mut *kept);
     kept.write(&context(), b"0000").unwrap();
     kept.finish(&context()).unwrap();
-    assert!(whole(&other, port, Service::UploadPackList).reused);
+    let third = other.for_operation();
+    assert!(whole(&third, port, Service::UploadPackList).reused);
     assert_eq!(connections(&far), 2);
 }
 
@@ -314,6 +315,80 @@ fn a_later_operation_proves_itself_before_it_uses_a_connection() {
     assert!(whole(&first, port, Service::UploadPackList).reused);
     assert_eq!(asked(), 1);
     assert_eq!(connections(&far), 1);
+}
+
+/// L9a: one touch is enough for all, if the key wants one.
+#[test]
+fn a_key_signs_once_for_all_connections_of_a_later_operation() {
+    let far = good("once");
+    let port = far.stops(At::Never, Act::Hang);
+    let first = far.connector();
+    for (connector, asked) in [(first.clone(), 4), (first.for_operation(), 1)] {
+        far.agent.asked.store(0, Ordering::SeqCst);
+        let mut all: Vec<_> = (0..4)
+            .map(|_| begin(&connector, port, Service::ReceivePackList, 4))
+            .collect();
+        for exchange in &mut all {
+            assert_eq!(exchange.report().reused, asked == 1);
+            list(&mut **exchange);
+            exchange.write(&context(), b"0000").unwrap();
+            assert_eq!(exchange.read(&context(), &mut [0; 8]).unwrap(), 4);
+            exchange.finish(&context()).unwrap();
+        }
+        drop(all);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(far.agent.asked.load(Ordering::SeqCst), asked);
+    }
+    assert_eq!(connections(&far), 4);
+}
+
+/// L9a: the server took both, so one of them says too little.
+#[test]
+fn a_connection_that_took_two_keys_serves_one_operation() {
+    let keys = [1, 2].map(|number| stand_in::key(number).into());
+    let far = Far::holding("two", keys.into(), Mood::Signs, |_, _| {
+        vec![Step::Open, Step::Answer(LIST.into()), Step::Take]
+    });
+    let port = far.serve(|| Conduct {
+        takes: Some(vec![1, 2]),
+        keys: 2,
+        ..Conduct::new(At::Never, Act::Hang)
+    });
+    let first = far.connector();
+    whole(&first, port, Service::UploadPackList);
+    assert!(whole(&first, port, Service::UploadPackList).reused);
+    *far.agent.held.lock().unwrap() = vec![stand_in::key(2).into()];
+    let failure = crate::far::fails(&first.for_operation(), &address(port, "/r"));
+    assert_eq!(failure.kind(), FailureKind::SignInRefused);
+}
+
+/// The first key that the server takes says who signs in, and so a new one before the old
+/// one counts. One after it, or one less that was refused, changes nothing.
+#[test]
+fn a_connection_is_used_again_only_by_the_key_that_would_sign_in_now() {
+    let far = Far::holding(
+        "order",
+        [5, 1].map(|number| stand_in::key(number).into()).into(),
+        Mood::Signs,
+        |_, _| vec![Step::Open, Step::Answer(LIST.into()), Step::Take],
+    );
+    let port = far.serve(|| Conduct {
+        takes: Some(vec![1, 7]),
+        ..Conduct::new(At::Never, Act::Hang)
+    });
+    let first = far.connector();
+    whole(&first, port, Service::UploadPackList);
+    for (held, reused) in [
+        (vec![5, 1, 7], true),
+        (vec![1], true),
+        (vec![7, 1], false),
+        (vec![1, 7], false),
+    ] {
+        let keys = held.iter().map(|number| stand_in::key(*number).into());
+        *far.agent.held.lock().unwrap() = keys.collect();
+        let report = whole(&first.for_operation(), port, Service::UploadPackList);
+        assert_eq!(report.reused, reused, "{held:?}");
+    }
 }
 
 /// L9a: what the user has taken away meanwhile counts, and the failure says what it is.

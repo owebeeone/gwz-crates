@@ -45,14 +45,14 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gwz_connect::{
     CallContext, Choice, Connector, Exchange, Failure, FailureKind, Report, Service, Shape,
 };
 pub use gwz_credentials::AgentPlace;
-use gwz_credentials::KeyFile;
+use gwz_credentials::{Identity, KeyFile};
 use gwz_git_url::{Address, Kind};
 use gwz_pool::{Key, Pool, Rules, SystemClock};
 
@@ -137,7 +137,12 @@ pub struct Ssh {
     /// The number of the operation that this is for, and how many there were.
     operation: u64,
     operations: Arc<AtomicU64>,
+    proved: Arc<Mutex<Proved>>,
 }
+
+/// Whether a key has signed again for an operation: its name in the pool, the key, and
+/// whether it has.
+type Proved = Vec<(String, Identity, bool)>;
 
 /// Without the salt: with it, a weak password could be guessed from a [`Key`].
 impl fmt::Debug for Ssh {
@@ -165,16 +170,20 @@ impl Ssh {
             salt: Arc::default(),
             operation: 0,
             operations: Arc::default(),
+            proved: Arc::default(),
         }
     }
 
     /// A connector for another operation of the same program. Before that one uses a
     /// connection that it has not opened, `known_hosts` must still list the server, and the
-    /// key that signed in must sign a random text, in the agent or from its file. If not, or
-    /// if no key signed in, it gets a new connection, whose sign-in says what is wrong.
+    /// key that signed in must sign a random text, once for all connections that it has signed
+    /// in, in the agent or from its file. If not, it gets a new connection, whose sign-in says
+    /// what is wrong. So it does if no key signed in, or more than one, or if another key
+    /// would be offered first now.
     pub fn for_operation(&self) -> Self {
         Self {
             operation: self.operations.fetch_add(1, Ordering::Relaxed) + 1,
+            proved: Arc::default(),
             ..self.clone()
         }
     }
@@ -218,7 +227,7 @@ impl Ssh {
             (report.reused, report.identity) = (reused, session.spent.identity);
             if reused && session.operation != self.operation {
                 let good = timed(&mut report.signing_in, || {
-                    session.holds_good(context, &key, &proof, &self.settings)
+                    session.holds_good(context, &key, &proof, &self.settings, &self.proved)
                 });
                 if !good? {
                     continue;
